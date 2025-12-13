@@ -8,8 +8,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Planned
-- Additional customization options
-- Extended localization support
+- Multi-Language Support (Localization) - issue #60
+- Webhook Integration for Event Notifications - issue #61
+- Audit Log for Compliance Timeline - issue #58
+- Fleet Health Summary Command - issue #59
+- Interactive Troubleshooting Wizard - issue #62
+
+## [1.3.0] - 2025-12-13
+
+### Added
+- **Camera Detection for Meeting Awareness** - Detects when camera is in use by video conferencing apps (Zoom, Teams, FaceTime) using AVFoundation. New config: `DetectCameraInUse` (default: true). (issue #53)
+- **Focus Mode / Do Not Disturb Detection** - Respects macOS Focus Mode (DND, Work, Sleep, etc.) and delays reminders accordingly. New configs: `RespectFocusMode` (default: true), `BypassFocusWithinHours` (default: 24). (issue #54)
+- **Diagnostic Bundle Generator** - New `--generate-diagnostics` CLI option creates timestamped ZIP bundle with system info, configuration, state files, logs (48h), and dependency status for troubleshooting. Automatically anonymizes sensitive data. (issue #55)
+- **Configuration Validation Tool** - New `--validate-config` CLI option validates configuration profile before deployment. Supports `--verbose` and `--json` output. Exit codes: 0=pass, 1=warnings, 2=errors. (issue #56)
+- **Progressive Message Templates** - Urgency-based messaging that changes as deadline approaches. Four windows: Normal (8+ days), Approaching (4-7 days), Imminent (1-3 days), PastDue (0 days). Each window can have custom title, message, buttons, and urgency level. (issue #57)
+- **MeetingDetector module** - New centralized meeting/focus detection combining camera, Focus Mode, and display assertions
+
+### Changed
+- Version bumped to 1.3.0
+- JSON schema version updated to 1.3.0
+- Meeting detection now uses MeetingDetector class with camera and Focus Mode support
+- Moved `hasActiveDisplayAssertions()` and `waitForMeetingToEnd()` from main.swift to MeetingDetector.swift
+
+### New CLI Options
+- `--generate-diagnostics` - Generate diagnostic bundle for troubleshooting
+- `--validate-config` - Validate configuration profile
+- `--verbose` - Show detailed validation output
+- `--json` - Output validation results as JSON
+
+### New Configuration Options
+- `BehaviorSettings.DetectCameraInUse` - Enable/disable camera detection (boolean, default: true)
+- `BehaviorSettings.RespectFocusMode` - Enable/disable Focus Mode detection (boolean, default: true)
+- `BehaviorSettings.BypassFocusWithinHours` - Bypass Focus when deadline within X hours (integer, default: 24, range: 0-168)
+- `DialogContent.ProgressiveMessages.Enabled` - Enable progressive messaging (boolean, default: false)
+- `DialogContent.ProgressiveMessages.Windows` - Configure urgency windows (Normal, Approaching, Imminent, PastDue)
+
+### Package
+- Signed with Developer ID Application: William Grzybowski (96KRXXRRDF)
+- Notarized by Apple
+- Installs to `/usr/local/bin/DDMmacOSUpdateReminder`
 
 ## [1.2.0] - 2025-12-03
 

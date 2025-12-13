@@ -1,7 +1,7 @@
 {
   "title": "DDM macOS Update Reminder",
   "description": "Configuration for DDM macOS Update Reminder notifications. Deploy as External Application in Jamf Pro.",
-  "__version__": "1.2.0",
+  "__version__": "1.3.0",
   "__preferenceDomain__": "com.macjediwizard.ddmmacosupdatereminder",
 
   "properties": {
@@ -91,6 +91,26 @@
           "default": 1200,
           "minimum": 0,
           "maximum": 3600
+        },
+        "DetectCameraInUse": {
+          "title": "Detect Camera In Use",
+          "description": "Delay reminders when camera is in use (video calls). Uses AVFoundation to detect active camera.",
+          "type": "boolean",
+          "default": true
+        },
+        "RespectFocusMode": {
+          "title": "Respect Focus Mode",
+          "description": "Delay reminders when Focus Mode (Do Not Disturb, Work, Sleep, etc.) is active.",
+          "type": "boolean",
+          "default": true
+        },
+        "BypassFocusWithinHours": {
+          "title": "Bypass Focus Within Hours",
+          "description": "Ignore Focus Mode detection when deadline is within this many hours",
+          "type": "integer",
+          "default": 24,
+          "minimum": 0,
+          "maximum": 168
         }
       }
     },
@@ -490,6 +510,70 @@
           "description": "Content shown when user clicks help/info button",
           "type": "string",
           "default": "For assistance, please contact: **{supportTeamName}**\n- **Phone:** {supportPhone}\n- **Email:** {supportEmail}\n- **Website:** {supportWebsite}\n- **KB Article:** {supportKBArticleID}\n\n**User Information:**\n- **Name:** {userFullName}\n- **Username:** {userName}\n\n**Computer Information:**\n- **Name:** {computerName}\n- **Serial:** {serialNumber}\n- **macOS:** {installedVersion}"
+        },
+        "ProgressiveMessages": {
+          "title": "Progressive Messages",
+          "description": "Configure urgency-based message windows that change as deadline approaches",
+          "type": "object",
+          "properties": {
+            "Enabled": {
+              "title": "Enable Progressive Messages",
+              "description": "When enabled, dialog content changes based on days remaining",
+              "type": "boolean",
+              "default": false
+            },
+            "Windows": {
+              "title": "Urgency Windows",
+              "description": "Define message windows with thresholds. Keys: Normal, Approaching, Imminent, PastDue",
+              "type": "object",
+              "properties": {
+                "Normal": {
+                  "type": "object",
+                  "properties": {
+                    "MinDaysRemaining": { "type": "integer", "default": 8 },
+                    "TitleTemplate": { "type": "string" },
+                    "MessageTemplate": { "type": "string" },
+                    "Button1Text": { "type": "string" },
+                    "Button2Text": { "type": "string" },
+                    "Urgency": { "type": "string", "enum": ["low", "medium", "high", "critical"], "default": "low" }
+                  }
+                },
+                "Approaching": {
+                  "type": "object",
+                  "properties": {
+                    "MinDaysRemaining": { "type": "integer", "default": 4 },
+                    "TitleTemplate": { "type": "string" },
+                    "MessageTemplate": { "type": "string" },
+                    "Button1Text": { "type": "string" },
+                    "Button2Text": { "type": "string" },
+                    "Urgency": { "type": "string", "enum": ["low", "medium", "high", "critical"], "default": "medium" }
+                  }
+                },
+                "Imminent": {
+                  "type": "object",
+                  "properties": {
+                    "MinDaysRemaining": { "type": "integer", "default": 1 },
+                    "TitleTemplate": { "type": "string" },
+                    "MessageTemplate": { "type": "string" },
+                    "Button1Text": { "type": "string" },
+                    "Button2Text": { "type": "string", "default": "One Hour" },
+                    "Urgency": { "type": "string", "enum": ["low", "medium", "high", "critical"], "default": "high" }
+                  }
+                },
+                "PastDue": {
+                  "type": "object",
+                  "properties": {
+                    "MinDaysRemaining": { "type": "integer", "default": 0 },
+                    "TitleTemplate": { "type": "string" },
+                    "MessageTemplate": { "type": "string" },
+                    "Button1Text": { "type": "string" },
+                    "Button2Text": { "type": "string" },
+                    "Urgency": { "type": "string", "enum": ["low", "medium", "high", "critical"], "default": "critical" }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },

@@ -91,7 +91,11 @@ class DialogController {
                 "/var/tmp/ddm-banner.png"
             ]
             for file in tempFiles {
-                try? FileManager.default.removeItem(atPath: file)
+                do {
+                    try FileManager.default.removeItem(atPath: file)
+                } catch {
+                    Logger.shared.verbose("Failed to remove cached file \(file): \(error.localizedDescription)")
+                }
             }
         }
 
@@ -708,12 +712,19 @@ class DialogController {
 
         // Create directory if needed
         if !fileManager.fileExists(atPath: directory) {
-            try? fileManager.createDirectory(atPath: directory, withIntermediateDirectories: true)
+            do {
+                try fileManager.createDirectory(atPath: directory, withIntermediateDirectories: true)
+            } catch {
+                Logger.shared.verbose("Failed to create install state directory: \(error.localizedDescription)")
+            }
         }
 
         // Write state
-        if let data = try? PropertyListSerialization.data(fromPropertyList: state, format: .xml, options: 0) {
-            try? data.write(to: URL(fileURLWithPath: installStateFile))
+        do {
+            let data = try PropertyListSerialization.data(fromPropertyList: state, format: .xml, options: 0)
+            try data.write(to: URL(fileURLWithPath: installStateFile))
+        } catch {
+            Logger.shared.verbose("Failed to write install state: \(error.localizedDescription)")
         }
     }
 

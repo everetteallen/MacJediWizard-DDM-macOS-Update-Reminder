@@ -193,7 +193,11 @@ class LaunchDaemonManager {
         unloadDaemon()
 
         // Remove file
-        try? FileManager.default.removeItem(atPath: daemonPath)
+        do {
+            try FileManager.default.removeItem(atPath: daemonPath)
+        } catch {
+            Logger.shared.verbose("Failed to remove daemon plist: \(error.localizedDescription)")
+        }
 
         Logger.shared.launchDaemon("Removed LaunchDaemon")
     }

@@ -151,6 +151,95 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertEqual(settings.maxDeferralsForDaysRemaining(0), 0, "Day 0: first threshold >= 0 is 1")
     }
 
+    // MARK: - Camera/Focus Detection Settings Tests (v1.3.0)
+
+    func testCameraDetectionDefaults() {
+        let defaults = createMockDefaults(with: [:])
+        let settings = BehaviorSettings.load(from: defaults)
+
+        XCTAssertTrue(settings.detectCameraInUse, "Camera detection should default to true")
+        XCTAssertTrue(settings.respectFocusMode, "Focus mode detection should default to true")
+        XCTAssertEqual(settings.bypassFocusWithinHours, 24, "Bypass focus should default to 24 hours")
+    }
+
+    func testCameraDetectionCustomValues() {
+        let dict: [String: Any] = [
+            "DetectCameraInUse": false,
+            "RespectFocusMode": false,
+            "BypassFocusWithinHours": 48
+        ]
+
+        let defaults = createMockDefaults(with: ["BehaviorSettings": dict])
+        let settings = BehaviorSettings.load(from: defaults)
+
+        XCTAssertFalse(settings.detectCameraInUse, "Camera detection should be disabled")
+        XCTAssertFalse(settings.respectFocusMode, "Focus mode should be disabled")
+        XCTAssertEqual(settings.bypassFocusWithinHours, 48, "Bypass should be 48 hours")
+    }
+
+    func testBypassFocusBoundsChecking() {
+        let dictLow: [String: Any] = ["BypassFocusWithinHours": -10]
+        let dictHigh: [String: Any] = ["BypassFocusWithinHours": 500]
+
+        let settingsLow = BehaviorSettings.load(from: createMockDefaults(with: ["BehaviorSettings": dictLow]))
+        let settingsHigh = BehaviorSettings.load(from: createMockDefaults(with: ["BehaviorSettings": dictHigh]))
+
+        XCTAssertEqual(settingsLow.bypassFocusWithinHours, 0, "Should clamp to minimum 0")
+        XCTAssertEqual(settingsHigh.bypassFocusWithinHours, 168, "Should clamp to maximum 168")
+    }
+
+    // MARK: - Progressive Messages Tests (v1.3.0)
+
+    func testProgressiveMessagesDisabledByDefault() {
+        let defaults = createMockDefaults(with: [:])
+        let content = DialogContent.load(from: defaults)
+
+        XCTAssertFalse(content.progressiveMessages.enabled, "Progressive messages should be disabled by default")
+    }
+
+    func testProgressiveMessagesWindowSelection() {
+        let windowsDict: [String: [String: Any]] = [
+            "Normal": ["MinDaysRemaining": 8, "Urgency": "low"],
+            "Approaching": ["MinDaysRemaining": 4, "Urgency": "medium"],
+            "Imminent": ["MinDaysRemaining": 1, "Urgency": "high"],
+            "PastDue": ["MinDaysRemaining": 0, "Urgency": "critical"]
+        ]
+
+        let progressive = ProgressiveMessages.load(from: [
+            "Enabled": true,
+            "Windows": windowsDict
+        ])
+
+        XCTAssertTrue(progressive.enabled, "Should be enabled")
+
+        // Test window selection at various days
+        let normal = progressive.determineWindow(daysRemaining: 10)
+        XCTAssertEqual(normal?.name, "Normal", "10 days should select Normal window")
+
+        let approaching = progressive.determineWindow(daysRemaining: 5)
+        XCTAssertEqual(approaching?.name, "Approaching", "5 days should select Approaching window")
+
+        let imminent = progressive.determineWindow(daysRemaining: 2)
+        XCTAssertEqual(imminent?.name, "Imminent", "2 days should select Imminent window")
+
+        let pastDue = progressive.determineWindow(daysRemaining: 0)
+        XCTAssertEqual(pastDue?.name, "PastDue", "0 days should select PastDue window")
+    }
+
+    func testProgressiveMessagesUrgencyLevels() {
+        let window = ProgressiveMessageWindow(
+            minDaysRemaining: 1,
+            titleTemplate: "Test Title",
+            messageTemplate: "Test Message",
+            button1Text: "OK",
+            button2Text: "Later",
+            urgency: .high
+        )
+
+        XCTAssertEqual(window.urgency, .high, "Urgency should be high")
+        XCTAssertEqual(window.titleTemplate, "Test Title", "Title template should match")
+    }
+
     // MARK: - Helper Functions
 
     private func createMockDefaults(with values: [String: Any]) -> UserDefaults {
