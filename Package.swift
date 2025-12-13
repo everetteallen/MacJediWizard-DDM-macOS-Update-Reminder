@@ -26,7 +26,10 @@ let package = Package(
                 "DeferralManager/DeferralManager.swift",
                 "DialogController/DialogController.swift",
                 "HealthReporter/HealthReporter.swift",
-                "LaunchDaemonManager/LaunchDaemonManager.swift"
+                "LaunchDaemonManager/LaunchDaemonManager.swift",
+                "MeetingDetector/MeetingDetector.swift",
+                "DiagnosticGenerator/DiagnosticGenerator.swift",
+                "ConfigurationValidator/ConfigurationValidator.swift"
             ]
         ),
         .testTarget(

@@ -9,11 +9,12 @@
 //
 
 import Foundation
+import AVFoundation
 
 // MARK: - Version Info
-let appVersion = "1.2.0"
+let appVersion = "1.3.0"
 let appName = "DDMmacOSUpdateReminder"
-let schemaVersion = "1.2.0"  // Expected configuration schema version
+let schemaVersion = "1.3.0"  // Expected configuration schema version
 
 // MARK: - Main Entry Point
 
@@ -25,6 +26,10 @@ func main() {
     var testMode = false
     var debugMode = false
     var syncCheckMode = false
+    var generateDiagnostics = false
+    var validateConfig = false
+    var verboseOutput = false
+    var jsonOutput = false
 
     var i = 1
     while i < arguments.count {
@@ -60,6 +65,18 @@ func main() {
         case "--sync-check":
             syncCheckMode = true
 
+        case "--generate-diagnostics":
+            generateDiagnostics = true
+
+        case "--validate-config":
+            validateConfig = true
+
+        case "--verbose":
+            verboseOutput = true
+
+        case "--json":
+            jsonOutput = true
+
         default:
             Logger.shared.error("Unknown argument: \(arg)")
             printUsage()
@@ -82,6 +99,26 @@ func main() {
     guard domain.range(of: domainPattern, options: .regularExpression) != nil else {
         Logger.shared.error("Invalid preference domain format. Must be reverse domain notation (e.g., com.example.app)")
         exit(1)
+    }
+
+    // Handle diagnostic generation (doesn't require full initialization)
+    if generateDiagnostics {
+        do {
+            let generator = DiagnosticGenerator(preferenceDomain: domain)
+            _ = try generator.generate()
+            exit(0)
+        } catch {
+            print("Error generating diagnostics: \(error.localizedDescription)")
+            exit(1)
+        }
+    }
+
+    // Handle config validation (doesn't require root)
+    if validateConfig {
+        let validator = ConfigurationValidator(preferenceDomain: domain)
+        let (summary, results) = validator.validate(verbose: verboseOutput, jsonOutput: jsonOutput)
+        validator.printResults(summary: summary, results: results)
+        exit(summary.exitCode)
     }
 
     // Initialize logger with the preference domain as subsystem
@@ -121,11 +158,19 @@ func printUsage() {
       --version, -v        Print version and exit
       --help, -h           Print this help message
 
+    Diagnostics & Validation:
+      --generate-diagnostics  Generate diagnostic bundle for troubleshooting
+      --validate-config       Validate configuration profile
+      --verbose               Show detailed validation output
+      --json                  Output validation results as JSON
+
     Examples:
       \(appName) --domain com.yourorg.ddmmacosupdatereminder
       \(appName) --domain com.yourorg.ddmmacosupdatereminder --setup
       \(appName) --domain com.yourorg.ddmmacosupdatereminder --sync-check
       \(appName) --domain com.yourorg.ddmmacosupdatereminder --test
+      \(appName) --domain com.yourorg.ddmmacosupdatereminder --validate-config
+      \(appName) --domain com.yourorg.ddmmacosupdatereminder --generate-diagnostics
     """)
 }
 
@@ -464,25 +509,27 @@ class DDMUpdateReminderApp {
             return 0
         }
 
-        // Check display assertions (meetings/presentations) - skip in debug/test mode
+        // Check meeting/focus state (camera, Focus Mode, display assertions) - skip in debug/test mode
         if debugMode || testMode {
             if debugMode {
-                Logger.shared.info("Debug mode: skipping meeting/assertion checks")
+                Logger.shared.info("Debug mode: skipping meeting/focus checks")
             } else {
-                Logger.shared.info("Test mode: skipping meeting/assertion checks")
+                Logger.shared.info("Test mode: skipping meeting/focus checks")
             }
         } else {
             let hoursUntilDeadline = enforcement.hoursRemaining
             if hoursUntilDeadline > config.behaviorSettings.ignoreAssertionsWithinHours {
-                let meetingWaitResult = waitForMeetingToEnd(config: config)
+                // Use new MeetingDetector with camera and Focus Mode support
+                let meetingDetector = MeetingDetector(configuration: config)
+                let meetingWaitResult = meetingDetector.waitForMeetingToEnd()
                 if !meetingWaitResult {
-                    // Meeting still active after max wait time
-                    Logger.shared.info("Meeting still active after maximum wait - exiting")
-                    healthReporter?.updateHealthState(status: .success, userAction: "Meeting timeout - will retry later")
+                    // User still in meeting/focus state after max wait time
+                    Logger.shared.info("User still in meeting/focus state after maximum wait - exiting")
+                    healthReporter?.updateHealthState(status: .success, userAction: "Meeting/Focus timeout - will retry later")
                     return 0
                 }
             } else {
-                Logger.shared.info("Within \(config.behaviorSettings.ignoreAssertionsWithinHours) hours of deadline - ignoring display assertions")
+                Logger.shared.info("Within \(config.behaviorSettings.ignoreAssertionsWithinHours) hours of deadline - ignoring meeting/focus state")
             }
 
             // Apply random delay (if at scheduled time)
@@ -621,68 +668,8 @@ class DDMUpdateReminderApp {
         }
     }
 
-    private func hasActiveDisplayAssertions() -> Bool {
-        let pipe = Pipe()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-        process.arguments = ["-g", "assertions"]
-        process.standardOutput = pipe
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let output = String(data: data, encoding: .utf8) ?? ""
-
-            // Check for display assertions (excluding coreaudiod)
-            let lines = output.components(separatedBy: .newlines)
-            for line in lines {
-                if (line.contains("NoDisplaySleepAssertion") || line.contains("PreventUserIdleDisplaySleep"))
-                    && !line.contains("coreaudiod") {
-                    return true
-                }
-            }
-            return false
-        } catch {
-            Logger.shared.verbose("Failed to check display assertions: \(error.localizedDescription)")
-            return false
-        }
-    }
-
-    private func waitForMeetingToEnd(config: Configuration) -> Bool {
-        // Check if there's an active display assertion
-        if !hasActiveDisplayAssertions() {
-            return true  // No meeting, proceed
-        }
-
-        Logger.shared.info("Display assertion detected - user may be in meeting/presentation")
-
-        let maxWaitMinutes = config.behaviorSettings.meetingDelayMinutes
-        let checkIntervalSeconds = config.behaviorSettings.meetingCheckIntervalSeconds
-        let maxWaitSeconds = maxWaitMinutes * 60
-        var totalWaitedSeconds = 0
-
-        Logger.shared.info("Waiting up to \(maxWaitMinutes) minutes for meeting to end (checking every \(checkIntervalSeconds) seconds)")
-
-        while totalWaitedSeconds < maxWaitSeconds {
-            // Wait for the check interval
-            Thread.sleep(forTimeInterval: Double(checkIntervalSeconds))
-            totalWaitedSeconds += checkIntervalSeconds
-
-            // Check again
-            if !hasActiveDisplayAssertions() {
-                Logger.shared.info("Display assertion cleared after \(totalWaitedSeconds / 60) minutes - proceeding")
-                return true  // Meeting ended, proceed
-            }
-
-            let remainingMinutes = (maxWaitSeconds - totalWaitedSeconds) / 60
-            Logger.shared.info("Display assertion still active - \(remainingMinutes) minutes remaining before timeout")
-        }
-
-        // Max wait time exceeded
-        Logger.shared.info("Maximum wait time (\(maxWaitMinutes) minutes) exceeded - meeting still active")
-        return false  // Meeting still active after max wait
-    }
+    // Note: hasActiveDisplayAssertions() and waitForMeetingToEnd() moved to MeetingDetector.swift
+    // MeetingDetector now handles camera detection, Focus Mode, and display assertions
 
     private func applyRandomDelay(config: Configuration) {
         let calendar = Calendar.current

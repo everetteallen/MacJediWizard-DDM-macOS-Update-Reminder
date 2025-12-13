@@ -97,6 +97,10 @@ struct BehaviorSettings {
     let meetingCheckIntervalSeconds: Int
     let ignoreAssertionsWithinHours: Int
     let randomDelayMaxSeconds: Int
+    // Camera and Focus detection (Issues #53, #54)
+    let detectCameraInUse: Bool
+    let respectFocusMode: Bool
+    let bypassFocusWithinHours: Int
 
     static func load(from defaults: UserDefaults?) -> BehaviorSettings {
         let dict = defaults?.dictionary(forKey: "BehaviorSettings") ?? [:]
@@ -131,6 +135,16 @@ struct BehaviorSettings {
                 dict["RandomDelayMaxSeconds"] as? Int,
                 default: 1200, min: 0, max: 3600,
                 key: "RandomDelayMaxSeconds"
+            ),
+            // Camera detection - detects video calls (Issue #53)
+            detectCameraInUse: dict["DetectCameraInUse"] as? Bool ?? true,
+            // Focus Mode detection - respects DND and Focus modes (Issue #54)
+            respectFocusMode: dict["RespectFocusMode"] as? Bool ?? true,
+            // Bypass Focus detection when deadline is within X hours
+            bypassFocusWithinHours: clampedInt(
+                dict["BypassFocusWithinHours"] as? Int,
+                default: 24, min: 0, max: 168,
+                key: "BypassFocusWithinHours"
             )
         )
     }
@@ -411,6 +425,116 @@ struct SupportSettings {
     }
 }
 
+// MARK: - Progressive Message Window (Issue #57)
+
+enum UrgencyLevel: String {
+    case low = "low"
+    case medium = "medium"
+    case high = "high"
+    case critical = "critical"
+}
+
+struct ProgressiveMessageWindow {
+    let minDaysRemaining: Int
+    let titleTemplate: String?
+    let messageTemplate: String?
+    let button1Text: String?
+    let button2Text: String?
+    let urgency: UrgencyLevel
+}
+
+struct ProgressiveMessages {
+    let enabled: Bool
+    let windows: [String: ProgressiveMessageWindow]
+
+    static func load(from dict: [String: Any]?) -> ProgressiveMessages {
+        guard let dict = dict else {
+            return ProgressiveMessages(enabled: false, windows: [:])
+        }
+
+        let enabled = dict["Enabled"] as? Bool ?? false
+        var windows: [String: ProgressiveMessageWindow] = [:]
+
+        if let windowsDict = dict["Windows"] as? [String: [String: Any]] {
+            for (name, windowConfig) in windowsDict {
+                let window = ProgressiveMessageWindow(
+                    minDaysRemaining: windowConfig["MinDaysRemaining"] as? Int ?? 0,
+                    titleTemplate: windowConfig["TitleTemplate"] as? String,
+                    messageTemplate: windowConfig["MessageTemplate"] as? String,
+                    button1Text: windowConfig["Button1Text"] as? String,
+                    button2Text: windowConfig["Button2Text"] as? String,
+                    urgency: UrgencyLevel(rawValue: windowConfig["Urgency"] as? String ?? "low") ?? .low
+                )
+                windows[name] = window
+            }
+        }
+
+        // Default windows if enabled but no windows configured
+        if enabled && windows.isEmpty {
+            windows = [
+                "Normal": ProgressiveMessageWindow(
+                    minDaysRemaining: 8,
+                    titleTemplate: nil,
+                    messageTemplate: nil,
+                    button1Text: nil,
+                    button2Text: nil,
+                    urgency: .low
+                ),
+                "Approaching": ProgressiveMessageWindow(
+                    minDaysRemaining: 4,
+                    titleTemplate: nil,
+                    messageTemplate: nil,
+                    button1Text: nil,
+                    button2Text: nil,
+                    urgency: .medium
+                ),
+                "Imminent": ProgressiveMessageWindow(
+                    minDaysRemaining: 1,
+                    titleTemplate: nil,
+                    messageTemplate: nil,
+                    button1Text: nil,
+                    button2Text: "One Hour",
+                    urgency: .high
+                ),
+                "PastDue": ProgressiveMessageWindow(
+                    minDaysRemaining: 0,
+                    titleTemplate: nil,
+                    messageTemplate: nil,
+                    button1Text: nil,
+                    button2Text: nil,
+                    urgency: .critical
+                )
+            ]
+        }
+
+        return ProgressiveMessages(enabled: enabled, windows: windows)
+    }
+
+    /// Determine which urgency window applies for given days remaining
+    func determineWindow(daysRemaining: Int) -> (name: String, window: ProgressiveMessageWindow)? {
+        guard enabled, !windows.isEmpty else { return nil }
+
+        // Sort windows by minDaysRemaining ascending to find the right window
+        let sortedWindows = windows.sorted { $0.value.minDaysRemaining < $1.value.minDaysRemaining }
+
+        // Find the appropriate window (first one where days >= minDays, or last one if past due)
+        var selectedWindow: (String, ProgressiveMessageWindow)?
+
+        for (name, window) in sortedWindows {
+            if daysRemaining >= window.minDaysRemaining {
+                selectedWindow = (name, window)
+            }
+        }
+
+        // If days remaining is less than lowest threshold, use lowest window (PastDue)
+        if selectedWindow == nil, let first = sortedWindows.first {
+            selectedWindow = first
+        }
+
+        return selectedWindow
+    }
+}
+
 // MARK: - Dialog Content
 
 struct DialogContent {
@@ -426,6 +550,8 @@ struct DialogContent {
     let perVersionMessages: [String: [String: String]]
     let infoboxTemplate: String
     let helpMessageTemplate: String
+    // Progressive messaging (Issue #57)
+    let progressiveMessages: ProgressiveMessages
 
     static func load(from defaults: UserDefaults?) -> DialogContent {
         let dict = defaults?.dictionary(forKey: "DialogContent") ?? [:]
@@ -501,7 +627,8 @@ struct DialogContent {
             messageTemplateExhausted: dict["MessageTemplateExhausted"] as? String ?? defaultExhaustedMessage,
             perVersionMessages: dict["PerVersionMessages"] as? [String: [String: String]] ?? [:],
             infoboxTemplate: dict["InfoboxTemplate"] as? String ?? defaultInfobox,
-            helpMessageTemplate: dict["HelpMessageTemplate"] as? String ?? defaultHelpMessage
+            helpMessageTemplate: dict["HelpMessageTemplate"] as? String ?? defaultHelpMessage,
+            progressiveMessages: ProgressiveMessages.load(from: dict["ProgressiveMessages"] as? [String: Any])
         )
     }
 }
