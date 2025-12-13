@@ -639,6 +639,9 @@ struct HealthSettings {
     let enableHealthReporting: Bool
     let healthStatePath: String
     let maxErrorLogEntries: Int
+    // Audit logging (Issue #58)
+    let enableAuditLogging: Bool
+    let maxAuditLogSize: Int
 
     static func load(from defaults: UserDefaults?) -> HealthSettings {
         let dict = defaults?.dictionary(forKey: "HealthSettings") ?? [:]
@@ -650,6 +653,13 @@ struct HealthSettings {
                 dict["MaxErrorLogEntries"] as? Int,
                 default: 50, min: 10, max: 200,
                 key: "MaxErrorLogEntries"
+            ),
+            // Audit logging for compliance timeline (Issue #58)
+            enableAuditLogging: dict["EnableAuditLogging"] as? Bool ?? false,
+            maxAuditLogSize: clampedInt(
+                dict["MaxAuditLogSize"] as? Int,
+                default: 1048576, min: 102400, max: 10485760,
+                key: "MaxAuditLogSize"
             )
         )
     }

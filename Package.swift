@@ -29,7 +29,10 @@ let package = Package(
                 "LaunchDaemonManager/LaunchDaemonManager.swift",
                 "MeetingDetector/MeetingDetector.swift",
                 "DiagnosticGenerator/DiagnosticGenerator.swift",
-                "ConfigurationValidator/ConfigurationValidator.swift"
+                "ConfigurationValidator/ConfigurationValidator.swift",
+                "AuditLogger/AuditLogger.swift",
+                "WebhookManager/WebhookManager.swift",
+                "TroubleshootingWizard/TroubleshootingWizard.swift"
             ]
         ),
         .testTarget(

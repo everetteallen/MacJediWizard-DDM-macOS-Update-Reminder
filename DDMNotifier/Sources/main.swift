@@ -12,9 +12,9 @@ import Foundation
 import AVFoundation
 
 // MARK: - Version Info
-let appVersion = "1.3.0"
+let appVersion = "1.4.0"
 let appName = "DDMmacOSUpdateReminder"
-let schemaVersion = "1.3.0"  // Expected configuration schema version
+let schemaVersion = "1.4.0"  // Expected configuration schema version
 
 // MARK: - Main Entry Point
 
@@ -30,6 +30,7 @@ func main() {
     var validateConfig = false
     var verboseOutput = false
     var jsonOutput = false
+    var troubleshootMode = false
 
     var i = 1
     while i < arguments.count {
@@ -77,6 +78,9 @@ func main() {
         case "--json":
             jsonOutput = true
 
+        case "--troubleshoot":
+            troubleshootMode = true
+
         default:
             Logger.shared.error("Unknown argument: \(arg)")
             printUsage()
@@ -121,6 +125,15 @@ func main() {
         exit(summary.exitCode)
     }
 
+    // Handle troubleshooting wizard (interactive mode)
+    if troubleshootMode {
+        // Try to load configuration for the wizard (optional)
+        let config = try? Configuration.load(from: domain)
+        let wizard = TroubleshootingWizard(domain: domain, configuration: config)
+        wizard.run()
+        exit(0)
+    }
+
     // Initialize logger with the preference domain as subsystem
     Logger.shared.configure(subsystem: domain)
 
@@ -161,6 +174,7 @@ func printUsage() {
     Diagnostics & Validation:
       --generate-diagnostics  Generate diagnostic bundle for troubleshooting
       --validate-config       Validate configuration profile
+      --troubleshoot          Interactive troubleshooting wizard
       --verbose               Show detailed validation output
       --json                  Output validation results as JSON
 
@@ -171,6 +185,7 @@ func printUsage() {
       \(appName) --domain com.yourorg.ddmmacosupdatereminder --test
       \(appName) --domain com.yourorg.ddmmacosupdatereminder --validate-config
       \(appName) --domain com.yourorg.ddmmacosupdatereminder --generate-diagnostics
+      \(appName) --domain com.yourorg.ddmmacosupdatereminder --troubleshoot
     """)
 }
 
@@ -289,6 +304,21 @@ class DDMUpdateReminderApp {
             Logger.shared.verbose("Organization: \(configuration!.organizationSettings.organizationName)", category: .config)
             Logger.shared.verbose("ManagementDirectory: \(configuration!.organizationSettings.managementDirectory)", category: .config)
             Logger.shared.verbose("TestMode: \(configuration!.advancedSettings.testMode)", category: .config)
+
+            // Initialize audit logger
+            let auditDir = configuration!.organizationSettings.managementDirectory
+            let auditEnabled = configuration!.healthSettings.enableAuditLogging
+            AuditLogger.shared.configure(
+                directory: auditDir,
+                domain: preferenceDomain,
+                enabled: auditEnabled,
+                maxSize: Int64(configuration!.healthSettings.maxAuditLogSize)
+            )
+
+            // Initialize webhook manager
+            if let defaults = UserDefaults(suiteName: preferenceDomain) {
+                WebhookManager.shared.configure(from: defaults)
+            }
 
             return true
         } catch ConfigurationError.profileNotFound {
@@ -467,6 +497,18 @@ class DDMUpdateReminderApp {
 
         Logger.shared.ddmParsing("DDM enforcement found: \(enforcement.targetVersion) by \(enforcement.deadline)")
 
+        // Log enforcement detection to audit log and webhooks
+        AuditLogger.shared.logEnforcementDetected(
+            version: enforcement.targetVersion,
+            deadline: enforcement.deadline,
+            daysRemaining: enforcement.daysRemaining
+        )
+        WebhookManager.shared.sendEnforcementDetected(
+            version: enforcement.targetVersion,
+            deadline: enforcement.deadline,
+            daysRemaining: enforcement.daysRemaining
+        )
+
         // Check if update is required
         let installedVersion = getInstalledMacOSVersion()
         guard enforcement.isUpdateRequired(currentVersion: installedVersion) || isTestMode else {
@@ -556,16 +598,21 @@ class DDMUpdateReminderApp {
                 deferralManager: deferralManager,
                 userAction: "Opened Software Update"
             )
+            AuditLogger.shared.logUserOpenedUpdate()
+            WebhookManager.shared.sendUserOpenedUpdate()
 
         case .deferred:
             Logger.shared.userAction("User clicked: Remind Me Later")
             deferralManager.recordDeferral()
+            let remaining = deferralManager.deferralsRemaining(forDaysRemaining: daysRemaining)
             healthReporter?.updateHealthState(
                 status: .success,
                 enforcement: enforcement,
                 deferralManager: deferralManager,
                 userAction: "Deferred"
             )
+            AuditLogger.shared.logUserDeferred(deferralsRemaining: remaining)
+            WebhookManager.shared.sendUserDeferred(deferralsRemaining: remaining)
 
         case .snoozed:
             Logger.shared.userAction("User selected: Snooze")
@@ -576,6 +623,8 @@ class DDMUpdateReminderApp {
                 deferralManager: deferralManager,
                 userAction: "Snoozed"
             )
+            AuditLogger.shared.logUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
+            WebhookManager.shared.sendUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
 
         case .info:
             Logger.shared.userAction("User clicked: Info/Help")
@@ -597,6 +646,8 @@ class DDMUpdateReminderApp {
                     deferralManager: deferralManager,
                     userAction: "Snoozed (timeout)"
                 )
+                AuditLogger.shared.logUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
+                WebhookManager.shared.sendUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
             } else {
                 Logger.shared.userAction("Dialog timed out")
                 healthReporter?.updateHealthState(
@@ -615,6 +666,8 @@ class DDMUpdateReminderApp {
                 deferralManager: deferralManager,
                 error: message
             )
+            AuditLogger.shared.logError(code: 500, message: message)
+            WebhookManager.shared.sendError(code: 500, message: message)
             return 1
         }
 

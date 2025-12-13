@@ -9,10 +9,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Planned
 - Multi-Language Support (Localization) - issue #60
-- Webhook Integration for Event Notifications - issue #61
-- Audit Log for Compliance Timeline - issue #58
 - Fleet Health Summary Command - issue #59
-- Interactive Troubleshooting Wizard - issue #62
+
+## [1.4.0] - 2025-12-13
+
+### Added
+- **Audit Log for Compliance Timeline** - Append-only audit logging for compliance tracking. Logs key events (enforcement detected, dialog shown, user actions, errors) in pipe-delimited format. New configs: `EnableAuditLogging` (default: false), `MaxAuditLogSize` (default: 1MB). (issue #58)
+- **Webhook Integration for Event Notifications** - Send HTTP notifications to external systems (Slack, Teams, ServiceNow, PagerDuty) when events occur. Supports multiple endpoints, payload templates, HMAC-SHA256 signatures, retry logic with exponential backoff. New `WebhookSettings` configuration section. (issue #61)
+- **Interactive Troubleshooting Wizard** - New `--troubleshoot` CLI option launches guided diagnostic wizard. Checks configuration, LaunchDaemon, swiftDialog, DDM enforcement, deferral state, and meeting detection. (issue #62)
+- **AuditLogger module** - Thread-safe append-only audit logging with log rotation
+- **WebhookManager module** - Webhook delivery with retry logic and multiple payload templates
+- **TroubleshootingWizard module** - Interactive CLI-based diagnostic tool
+
+### Changed
+- Version bumped to 1.4.0
+- JSON schema version updated to 1.4.0
+
+### New CLI Options
+- `--troubleshoot` - Launch interactive troubleshooting wizard
+
+### New Configuration Options
+- `HealthSettings.EnableAuditLogging` - Enable compliance audit logging (boolean, default: false)
+- `HealthSettings.MaxAuditLogSize` - Maximum audit log file size before rotation (integer, default: 1048576)
+- `WebhookSettings.Enabled` - Enable webhook notifications (boolean, default: false)
+- `WebhookSettings.RetryAttempts` - Number of retry attempts (integer, default: 3)
+- `WebhookSettings.RetryDelaySeconds` - Base retry delay with exponential backoff (integer, default: 5)
+- `WebhookSettings.TimeoutSeconds` - HTTP request timeout (integer, default: 30)
+- `WebhookSettings.IncludeDeviceInfo` - Include device info in payloads (boolean, default: true)
+- `WebhookSettings.IncludeUserInfo` - Include user info in payloads (boolean, default: false)
+- `WebhookSettings.Endpoints` - Array of webhook endpoint configurations
+
+### Webhook Event Types
+- `enforcement_detected` - DDM enforcement detected
+- `dialog_shown` - Update reminder dialog shown
+- `user_deferred` - User deferred update
+- `user_snoozed` - User snoozed reminder
+- `user_opened_update` - User opened Software Update
+- `auto_opened_update` - Auto-opened Software Update
+- `deferrals_exhausted` - Deferrals exhausted
+- `deadline_reached` - Deadline reached
+- `update_completed` - Update completed
+- `error` - Error occurred
+
+### Webhook Payload Templates
+- `default` - Standard JSON payload
+- `slack` - Slack Block Kit format
+- `teams` - Microsoft Teams MessageCard format
+- `servicenow` - ServiceNow incident record format
+- `pagerduty` - PagerDuty Events API v2 format
+- `custom` - Custom template with {{placeholder}} substitution
 
 ## [1.3.0] - 2025-12-13
 
