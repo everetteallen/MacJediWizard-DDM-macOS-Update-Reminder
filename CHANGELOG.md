@@ -11,6 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Multi-Language Support (Localization) - issue #60
 - Fleet Health Summary Command - issue #59
 
+## [1.4.1] - 2025-12-13
+
+### Security
+- **CRITICAL**: Path traversal prevention in `ManagementDirectory` and local file paths - blocks attempts to escape intended directories using `../` sequences
+- **CRITICAL**: Eliminated force unwraps that could crash root process - configuration now safely unwrapped
+- **HIGH**: TOCTOU/symlink attack prevention - temp files now verified before deletion to prevent symlink-based attacks
+- **HIGH**: SSRF mitigation - curl now restricted to HTTPS-only (`--proto =https`) with redirect limits (`--max-redirs 3`)
+- **MEDIUM**: File permission hardening - directories created with 0o700 instead of 0o755
+- **MEDIUM**: HMAC error handling - webhook signature generation now handles encoding failures gracefully
+- **MEDIUM**: Teams schema URL changed from HTTP to HTTPS
+
+### Changed
+- `Configuration.swift`: Added `validateManagementDirectory()` and `validateLocalPath()` methods
+- `DialogController.swift`: Added symlink detection and curl security flags
+- `WebhookManager.swift`: HMAC function returns optional, Teams uses HTTPS schema URL
+- `DeferralManager.swift`, `HealthReporter.swift`, `main.swift`: Directory permissions hardened
+
 ## [1.4.0] - 2025-12-13
 
 ### Added
