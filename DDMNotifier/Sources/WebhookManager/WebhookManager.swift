@@ -297,8 +297,8 @@ class WebhookManager {
         }
 
         // Add HMAC signature if secret is configured
-        if let secret = endpoint.secret {
-            let signature = hmacSHA256(data: payload, key: secret)
+        if let secret = endpoint.secret,
+           let signature = hmacSHA256(data: payload, key: secret) {
             request.setValue("sha256=\(signature)", forHTTPHeaderField: "X-DDM-Signature")
         }
 
@@ -415,7 +415,7 @@ class WebhookManager {
 
         let teamsPayload: [String: Any] = [
             "@type": "MessageCard",
-            "@context": "http://schema.org/extensions",
+            "@context": "https://schema.org/extensions",
             "themeColor": getThemeColor(for: WebhookEventType(rawValue: payload.event)),
             "summary": "DDM Update Reminder: \(payload.eventDescription)",
             "sections": [
@@ -575,8 +575,12 @@ class WebhookManager {
         return description
     }
 
-    private func hmacSHA256(data: Data, key: String) -> String {
-        let keyData = key.data(using: .utf8)!
+    private func hmacSHA256(data: Data, key: String) -> String? {
+        guard let keyData = key.data(using: .utf8) else {
+            Logger.shared.error("Security: Failed to encode HMAC key as UTF-8")
+            return nil
+        }
+
         var hmac = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
 
         keyData.withUnsafeBytes { keyBytes in

@@ -281,38 +281,39 @@ class DDMUpdateReminderApp {
         Logger.shared.config("Loading configuration from: \(preferenceDomain)")
 
         do {
-            configuration = try Configuration.load(from: preferenceDomain)
+            let config = try Configuration.load(from: preferenceDomain)
+            configuration = config
 
             // Configure logger with verbose logging setting
             Logger.shared.configure(
                 subsystem: preferenceDomain,
-                verboseLogging: configuration!.advancedSettings.verboseLogging
+                verboseLogging: config.advancedSettings.verboseLogging
             )
 
             Logger.shared.config("Configuration loaded successfully")
-            Logger.shared.config("Config version: \(configuration!.configVersion)")
+            Logger.shared.config("Config version: \(config.configVersion)")
             Logger.shared.config("Binary version: \(appVersion), Schema version: \(schemaVersion)")
 
             // Check for version mismatch (warning only, non-blocking)
-            let configMajor = configuration!.configVersion.split(separator: ".").first ?? ""
+            let configMajor = config.configVersion.split(separator: ".").first ?? ""
             let schemaMajor = schemaVersion.split(separator: ".").first ?? ""
             if configMajor != schemaMajor {
-                Logger.shared.warning("Configuration major version mismatch: config=\(configuration!.configVersion) schema=\(schemaVersion)")
+                Logger.shared.warning("Configuration major version mismatch: config=\(config.configVersion) schema=\(schemaVersion)")
             }
 
             // Log full configuration dump in verbose mode
-            Logger.shared.verbose("Organization: \(configuration!.organizationSettings.organizationName)", category: .config)
-            Logger.shared.verbose("ManagementDirectory: \(configuration!.organizationSettings.managementDirectory)", category: .config)
-            Logger.shared.verbose("TestMode: \(configuration!.advancedSettings.testMode)", category: .config)
+            Logger.shared.verbose("Organization: \(config.organizationSettings.organizationName)", category: .config)
+            Logger.shared.verbose("ManagementDirectory: \(config.organizationSettings.managementDirectory)", category: .config)
+            Logger.shared.verbose("TestMode: \(config.advancedSettings.testMode)", category: .config)
 
             // Initialize audit logger
-            let auditDir = configuration!.organizationSettings.managementDirectory
-            let auditEnabled = configuration!.healthSettings.enableAuditLogging
+            let auditDir = config.organizationSettings.managementDirectory
+            let auditEnabled = config.healthSettings.enableAuditLogging
             AuditLogger.shared.configure(
                 directory: auditDir,
                 domain: preferenceDomain,
                 enabled: auditEnabled,
-                maxSize: Int64(configuration!.healthSettings.maxAuditLogSize)
+                maxSize: Int64(config.healthSettings.maxAuditLogSize)
             )
 
             // Initialize webhook manager
@@ -356,7 +357,7 @@ class DDMUpdateReminderApp {
                 try fileManager.createDirectory(
                     atPath: directory,
                     withIntermediateDirectories: true,
-                    attributes: [.posixPermissions: 0o755]
+                    attributes: [.posixPermissions: 0o700]  // Security: Restrictive permissions until ownership set
                 )
                 try fileManager.setAttributes([
                     .ownerAccountName: "root",

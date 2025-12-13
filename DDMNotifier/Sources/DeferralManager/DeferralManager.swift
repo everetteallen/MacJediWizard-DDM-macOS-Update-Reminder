@@ -69,7 +69,7 @@ class DeferralManager {
                     atPath: directory,
                     withIntermediateDirectories: true,
                     attributes: [
-                        .posixPermissions: 0o755
+                        .posixPermissions: 0o700  // Security: Restrictive permissions until ownership set
                     ]
                 )
                 // Set ownership separately (createDirectory doesn't support owner attributes)

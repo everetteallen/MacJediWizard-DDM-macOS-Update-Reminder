@@ -33,6 +33,47 @@ private func clampedInt(_ value: Int?, default defaultValue: Int, min: Int, max:
     return val
 }
 
+/// Validates local file paths to prevent path traversal attacks
+/// Returns empty string if path is invalid, otherwise returns the validated path
+private func validateLocalPath(_ path: String) -> String {
+    // Empty path is valid (means not configured)
+    guard !path.isEmpty else { return "" }
+
+    // Check for path traversal attempts
+    if path.contains("../") || path.contains("..\\") {
+        Logger.shared.warning("Security: Path traversal attempt in file path, ignoring")
+        return ""
+    }
+
+    // Check for double slashes that could bypass validation
+    if path.contains("//") {
+        Logger.shared.warning("Security: Invalid file path (double slash), ignoring")
+        return ""
+    }
+
+    // Check for null bytes that could truncate the path
+    if path.contains("\0") {
+        Logger.shared.warning("Security: Null byte in file path, ignoring")
+        return ""
+    }
+
+    // Must be an absolute path
+    if !path.hasPrefix("/") {
+        Logger.shared.warning("Security: File path must be absolute, ignoring")
+        return ""
+    }
+
+    // Disallow paths outside of expected directories
+    let allowedPrefixes = ["/Library", "/Users", "/Applications", "/System/Library/CoreServices"]
+    let isAllowed = allowedPrefixes.contains { path.hasPrefix($0) }
+    if !isAllowed {
+        Logger.shared.warning("Security: File path not in allowed directory, ignoring")
+        return ""
+    }
+
+    return path
+}
+
 // MARK: - Main Configuration
 
 struct Configuration {
@@ -80,11 +121,46 @@ struct OrganizationSettings {
     static func load(from defaults: UserDefaults?) -> OrganizationSettings {
         let dict = defaults?.dictionary(forKey: "OrganizationSettings") ?? [:]
 
+        // Security: Validate management directory path to prevent path traversal
+        let rawDir = dict["ManagementDirectory"] as? String ?? "/Library/Application Support"
+        let validatedDir = validateManagementDirectory(rawDir)
+
         return OrganizationSettings(
             reverseDomainName: dict["ReverseDomainName"] as? String ?? "com.yourorg",
             organizationName: dict["OrganizationName"] as? String ?? "Your Organization",
-            managementDirectory: dict["ManagementDirectory"] as? String ?? "/Library/Application Support"
+            managementDirectory: validatedDir
         )
+    }
+
+    /// Validates management directory path to prevent path traversal attacks
+    private static func validateManagementDirectory(_ path: String) -> String {
+        let defaultPath = "/Library/Application Support"
+
+        // Check for path traversal attempts
+        if path.contains("../") || path.contains("..\\") {
+            Logger.shared.warning("Security: Path traversal attempt in ManagementDirectory, using default")
+            return defaultPath
+        }
+
+        // Check for double slashes that could bypass validation
+        if path.contains("//") {
+            Logger.shared.warning("Security: Invalid path in ManagementDirectory (double slash), using default")
+            return defaultPath
+        }
+
+        // Must be an absolute path starting with /Library
+        if !path.hasPrefix("/Library") {
+            Logger.shared.warning("Security: ManagementDirectory must be within /Library, using default")
+            return defaultPath
+        }
+
+        // Check for null bytes that could truncate the path
+        if path.contains("\0") {
+            Logger.shared.warning("Security: Null byte in ManagementDirectory, using default")
+            return defaultPath
+        }
+
+        return path
     }
 }
 
@@ -337,10 +413,14 @@ struct BrandingSettings {
             Logger.shared.warning("Configuration 'WindowPosition' invalid value '\(position)', using 'center'")
         }
 
+        // Security: Validate local file paths to prevent path traversal
+        let overlayPath = validateLocalPath(dict["OverlayIconPath"] as? String ?? "")
+        let bannerPath = validateLocalPath(dict["BannerImagePath"] as? String ?? "")
+
         return BrandingSettings(
             // Icons
             overlayIconURL: dict["OverlayIconURL"] as? String ?? "",
-            overlayIconPath: dict["OverlayIconPath"] as? String ?? "",
+            overlayIconPath: overlayPath,
             macOSIcons: dict["MacOSIcons"] as? [String: String] ?? defaultIcons,
             iconSize: clampedInt(
                 dict["IconSize"] as? Int,
@@ -361,7 +441,7 @@ struct BrandingSettings {
             ),
             windowPosition: validatedPosition,
             bannerImageURL: dict["BannerImageURL"] as? String ?? "",
-            bannerImagePath: dict["BannerImagePath"] as? String ?? "",
+            bannerImagePath: bannerPath,
             bannerTitle: dict["BannerTitle"] as? String ?? "",
 
             // Colors

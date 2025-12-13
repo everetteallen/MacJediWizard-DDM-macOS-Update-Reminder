@@ -91,7 +91,14 @@ class DialogController {
                 "/var/tmp/ddm-banner.png"
             ]
             for file in tempFiles {
+                // Security: Verify file is not a symlink before removing
                 do {
+                    let attrs = try FileManager.default.attributesOfItem(atPath: file)
+                    if let fileType = attrs[.type] as? FileAttributeType,
+                       fileType == .typeSymbolicLink {
+                        Logger.shared.warning("Security: Refusing to remove symlink at \(file)")
+                        continue
+                    }
                     try FileManager.default.removeItem(atPath: file)
                 } catch {
                     Logger.shared.verbose("Failed to remove cached file \(file): \(error.localizedDescription)")
@@ -447,11 +454,14 @@ class DialogController {
         for attempt in 1...maxAttempts {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+            // Security: Use --max-redirs to limit redirects and --proto to restrict protocols
             process.arguments = [
                 "-L", "-s",
                 "-o", destination,
                 "--connect-timeout", "10",
                 "--max-time", "30",
+                "--max-redirs", "3",           // Limit redirects to prevent SSRF loops
+                "--proto", "=https",           // Only allow HTTPS (not HTTP, FTP, etc.)
                 url
             ]
 
@@ -756,7 +766,15 @@ class DialogController {
         let tempPkg = "/var/tmp/dialog.pkg"
         let downloadProcess = Process()
         downloadProcess.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-        downloadProcess.arguments = ["-L", "-s", "-o", tempPkg, "--max-time", "120", pkgURL]
+        // Security: Use --max-redirs to limit redirects and --proto to restrict protocols
+        downloadProcess.arguments = [
+            "-L", "-s",
+            "-o", tempPkg,
+            "--max-time", "120",
+            "--max-redirs", "3",           // Limit redirects to prevent SSRF loops
+            "--proto", "=https",           // Only allow HTTPS (not HTTP, FTP, etc.)
+            pkgURL
+        ]
 
         do {
             try downloadProcess.run()
