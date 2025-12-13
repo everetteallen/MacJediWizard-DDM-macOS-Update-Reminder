@@ -12,9 +12,9 @@ import Foundation
 import AVFoundation
 
 // MARK: - Version Info
-let appVersion = "1.4.0"
+let appVersion = "1.5.0"
 let appName = "DDMmacOSUpdateReminder"
-let schemaVersion = "1.4.0"  // Expected configuration schema version
+let schemaVersion = "1.5.0"  // Expected configuration schema version
 
 // MARK: - Main Entry Point
 
@@ -30,7 +30,9 @@ func main() {
     var validateConfig = false
     var verboseOutput = false
     var jsonOutput = false
+    var csvOutput = false
     var troubleshootMode = false
+    var fleetSummaryMode = false
 
     var i = 1
     while i < arguments.count {
@@ -80,6 +82,12 @@ func main() {
 
         case "--troubleshoot":
             troubleshootMode = true
+
+        case "--fleet-summary":
+            fleetSummaryMode = true
+
+        case "--csv":
+            csvOutput = true
 
         default:
             Logger.shared.error("Unknown argument: \(arg)")
@@ -134,6 +142,22 @@ func main() {
         exit(0)
     }
 
+    // Handle fleet summary (doesn't require full initialization)
+    if fleetSummaryMode {
+        let config = try? Configuration.load(from: domain)
+        let generator = FleetSummaryGenerator(preferenceDomain: domain, configuration: config)
+        let summary = generator.generateLocalSummary()
+
+        if jsonOutput {
+            print(generator.generateJSONOutput(summary))
+        } else if csvOutput {
+            print(generator.generateCSVOutput(summary))
+        } else {
+            generator.printConsoleSummary(summary)
+        }
+        exit(0)
+    }
+
     // Initialize logger with the preference domain as subsystem
     Logger.shared.configure(subsystem: domain)
 
@@ -176,7 +200,11 @@ func printUsage() {
       --validate-config       Validate configuration profile
       --troubleshoot          Interactive troubleshooting wizard
       --verbose               Show detailed validation output
-      --json                  Output validation results as JSON
+      --json                  Output results as JSON
+
+    Reporting:
+      --fleet-summary      Generate fleet health summary report
+      --csv                Output fleet summary as CSV (use with --fleet-summary)
 
     Examples:
       \(appName) --domain com.yourorg.ddmmacosupdatereminder
@@ -186,6 +214,9 @@ func printUsage() {
       \(appName) --domain com.yourorg.ddmmacosupdatereminder --validate-config
       \(appName) --domain com.yourorg.ddmmacosupdatereminder --generate-diagnostics
       \(appName) --domain com.yourorg.ddmmacosupdatereminder --troubleshoot
+      \(appName) --domain com.yourorg.ddmmacosupdatereminder --fleet-summary
+      \(appName) --domain com.yourorg.ddmmacosupdatereminder --fleet-summary --json
+      \(appName) --domain com.yourorg.ddmmacosupdatereminder --fleet-summary --csv
     """)
 }
 

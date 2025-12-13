@@ -26,6 +26,7 @@ class DialogController {
     private let configuration: Configuration
     private let enforcement: DDMEnforcement
     private let deferralManager: DeferralManager
+    private let localization: LocalizationManager
 
     private let dialogBinary = "/usr/local/bin/dialog"
 
@@ -33,6 +34,10 @@ class DialogController {
         self.configuration = configuration
         self.enforcement = enforcement
         self.deferralManager = deferralManager
+        self.localization = LocalizationManager(
+            settings: configuration.localizationSettings,
+            localizedContent: configuration.localizedDialogContent
+        )
     }
 
     // MARK: - Show Reminder
@@ -145,23 +150,34 @@ class DialogController {
         let deferralsRemaining = deferralManager.deferralsRemaining(forDaysRemaining: daysRemaining)
         let isExhausted = deferralsRemaining <= 0
 
-        // Title
-        let title = enforcement.isUpgrade
-            ? configuration.dialogContent.titleUpgrade
-            : configuration.dialogContent.titleUpdate
+        // Title - use localized content if enabled, otherwise fall back to non-localized
+        let title: String
+        if configuration.localizationSettings.enabled {
+            title = enforcement.isUpgrade
+                ? localization.localizedTitleUpgrade()
+                : localization.localizedTitleUpdate()
+        } else {
+            title = enforcement.isUpgrade
+                ? configuration.dialogContent.titleUpgrade
+                : configuration.dialogContent.titleUpdate
+        }
         args += ["--title", title]
 
         // Message - check for version-specific message first
         var messageTemplate: String
         if isExhausted {
-            messageTemplate = configuration.dialogContent.messageTemplateExhausted
+            messageTemplate = configuration.localizationSettings.enabled
+                ? localization.localizedMessageTemplateExhausted()
+                : configuration.dialogContent.messageTemplateExhausted
         } else if let versionMessages = configuration.dialogContent.perVersionMessages[enforcement.targetVersion],
                   let customMessage = versionMessages["message"] {
-            // Use version-specific message
+            // Use version-specific message (not localized - admin provides these directly)
             messageTemplate = customMessage
             Logger.shared.dialog("Using version-specific message for \(enforcement.targetVersion)")
         } else {
-            messageTemplate = configuration.dialogContent.messageTemplate
+            messageTemplate = configuration.localizationSettings.enabled
+                ? localization.localizedMessageTemplate()
+                : configuration.dialogContent.messageTemplate
         }
         let message = substituteVariables(in: messageTemplate)
         args += ["--message", message]
@@ -187,23 +203,36 @@ class DialogController {
             }
         }
 
-        // Infobox
-        let infobox = substituteVariables(in: configuration.dialogContent.infoboxTemplate)
+        // Infobox - use localized template if enabled
+        let infoboxTemplate = configuration.localizationSettings.enabled
+            ? localization.localizedInfoboxTemplate()
+            : configuration.dialogContent.infoboxTemplate
+        let infobox = substituteVariables(in: infoboxTemplate)
         args += ["--infobox", infobox]
 
-        // Button 1 (primary action)
-        args += ["--button1text", configuration.dialogContent.button1Text]
+        // Button 1 (primary action) - use localized text if enabled
+        let button1Text = configuration.localizationSettings.enabled
+            ? localization.localizedButton1Text()
+            : configuration.dialogContent.button1Text
+        args += ["--button1text", button1Text]
         if !branding.button1Color.isEmpty {
             args += ["--button1actioncolor", branding.button1Color]
         }
 
-        // Button 2 (defer/remind later/snooze)
+        // Button 2 (defer/remind later/snooze) - use localized text if enabled
+        let button2Text = configuration.localizationSettings.enabled
+            ? localization.localizedButton2Text()
+            : configuration.dialogContent.button2Text
+        let button2TextExhausted = configuration.localizationSettings.enabled
+            ? localization.localizedButton2TextExhausted()
+            : configuration.dialogContent.button2TextExhausted
+
         if !isExhausted {
             // Add dropdown for snooze vs defer when snooze is enabled
             if configuration.deferralSettings.snoozeEnabled {
                 let snoozeMinutes = configuration.deferralSettings.snoozeMinutes
                 let snoozeOption = "Snooze (\(snoozeMinutes) min) - doesn't use a deferral"
-                let deferOption = "Remind Me Later - uses 1 of \(deferralsRemaining) deferrals"
+                let deferOption = "\(button2Text) - uses 1 of \(deferralsRemaining) deferrals"
 
                 args += ["--selecttitle", "Choose Action:"]
                 args += ["--selectvalues", "\(snoozeOption),\(deferOption)"]
@@ -212,7 +241,7 @@ class DialogController {
                 // Button 2 confirms the selection
                 args += ["--button2text", "Confirm"]
             } else {
-                args += ["--button2text", configuration.dialogContent.button2Text]
+                args += ["--button2text", button2Text]
             }
 
             if !branding.button2Color.isEmpty {
@@ -225,11 +254,11 @@ class DialogController {
                 let delaySeconds = configuration.deferralSettings.autoOpenDelaySeconds
                 Logger.shared.dialog("AutoOpenUpdate: Dialog will auto-proceed in \(delaySeconds) seconds")
                 args += ["--timer", String(delaySeconds)]
-                args += ["--button1text", "\(configuration.dialogContent.button1Text) (auto in {timer}s)"]
+                args += ["--button1text", "\(button1Text) (auto in {timer}s)"]
                 // No button2 at all in AutoOpenUpdate mode
             } else {
                 // NoRemindButton: Show disabled button with exhausted text
-                args += ["--button2text", configuration.dialogContent.button2TextExhausted]
+                args += ["--button2text", button2TextExhausted]
                 args += ["--button2disabled"]
             }
         }
@@ -237,13 +266,19 @@ class DialogController {
         // Enable JSON output to capture dropdown selection
         args += ["--jsonoutput"]
 
-        // Info button (for help) - only set text if not empty, otherwise swiftDialog shows "?" icon
-        if !configuration.dialogContent.infoButtonText.isEmpty {
-            args += ["--infobuttontext", configuration.dialogContent.infoButtonText]
+        // Info button (for help) - use localized text if enabled
+        let infoButtonText = configuration.localizationSettings.enabled
+            ? localization.localizedInfoButtonText()
+            : configuration.dialogContent.infoButtonText
+        if !infoButtonText.isEmpty {
+            args += ["--infobuttontext", infoButtonText]
         }
 
-        // Help message
-        let helpMessage = substituteVariables(in: configuration.dialogContent.helpMessageTemplate)
+        // Help message - use localized template if enabled
+        let helpTemplate = configuration.localizationSettings.enabled
+            ? localization.localizedHelpMessageTemplate()
+            : configuration.dialogContent.helpMessageTemplate
+        let helpMessage = substituteVariables(in: helpTemplate)
         args += ["--helpmessage", helpMessage]
 
         // Timer for auto-dismiss (acts as implicit snooze when snooze is enabled)
@@ -367,16 +402,21 @@ class DialogController {
         result = result.replacingOccurrences(of: "{deferralsUsed}", with: String(deferralManager.deferralsUsed))
         result = result.replacingOccurrences(of: "{maxDeferrals}", with: String(maxDeferrals))
 
-        // Date/time
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "EEEE"
-        result = result.replacingOccurrences(of: "{dayOfWeek}", with: dateFormatter.string(from: Date()))
+        // Date/time - use localized formatting if enabled
+        if configuration.localizationSettings.enabled {
+            result = result.replacingOccurrences(of: "{dayOfWeek}", with: localization.dayOfWeek())
+            result = result.replacingOccurrences(of: "{currentDate}", with: localization.formatDate(Date(), style: .short))
+        } else {
+            let dateFormatter = DateFormatter()
+            dateFormatter.dateFormat = "EEEE"
+            result = result.replacingOccurrences(of: "{dayOfWeek}", with: dateFormatter.string(from: Date()))
+            dateFormatter.dateFormat = "yyyy-MM-dd"
+            result = result.replacingOccurrences(of: "{currentDate}", with: dateFormatter.string(from: Date()))
+        }
 
-        dateFormatter.dateFormat = "yyyy-MM-dd"
-        result = result.replacingOccurrences(of: "{currentDate}", with: dateFormatter.string(from: Date()))
-
-        dateFormatter.dateFormat = "HH:mm"
-        result = result.replacingOccurrences(of: "{currentTime}", with: dateFormatter.string(from: Date()))
+        let timeFormatter = DateFormatter()
+        timeFormatter.dateFormat = "HH:mm"
+        result = result.replacingOccurrences(of: "{currentTime}", with: timeFormatter.string(from: Date()))
 
         // Button text
         result = result.replacingOccurrences(of: "{button1Text}", with: configuration.dialogContent.button1Text)

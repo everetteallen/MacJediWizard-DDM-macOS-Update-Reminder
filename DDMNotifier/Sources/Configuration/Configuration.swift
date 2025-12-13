@@ -87,6 +87,9 @@ struct Configuration {
     let dialogContent: DialogContent
     let healthSettings: HealthSettings
     let advancedSettings: AdvancedSettings
+    // Localization (Issue #60)
+    let localizationSettings: LocalizationSettings
+    let localizedDialogContent: LocalizedDialogContent
 
     static func load(from preferenceDomain: String) throws -> Configuration {
         let defaults = UserDefaults(suiteName: preferenceDomain)
@@ -106,7 +109,10 @@ struct Configuration {
             supportSettings: SupportSettings.load(from: defaults),
             dialogContent: DialogContent.load(from: defaults),
             healthSettings: HealthSettings.load(from: defaults),
-            advancedSettings: AdvancedSettings.load(from: defaults)
+            advancedSettings: AdvancedSettings.load(from: defaults),
+            // Localization (Issue #60)
+            localizationSettings: LocalizationSettings.load(from: defaults),
+            localizedDialogContent: LocalizedDialogContent.load(from: defaults)
         )
     }
 }

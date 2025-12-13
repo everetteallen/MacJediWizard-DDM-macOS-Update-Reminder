@@ -32,7 +32,9 @@ let package = Package(
                 "ConfigurationValidator/ConfigurationValidator.swift",
                 "AuditLogger/AuditLogger.swift",
                 "WebhookManager/WebhookManager.swift",
-                "TroubleshootingWizard/TroubleshootingWizard.swift"
+                "TroubleshootingWizard/TroubleshootingWizard.swift",
+                "FleetSummary/FleetSummary.swift",
+                "LocalizationManager/LocalizationManager.swift"
             ]
         ),
         .testTarget(

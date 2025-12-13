@@ -8,8 +8,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Planned
-- Multi-Language Support (Localization) - issue #60
-- Fleet Health Summary Command - issue #59
+- (No planned features at this time)
+
+## [1.5.0] - 2025-12-13
+
+### Added
+- **Fleet Health Summary Command** - New `--fleet-summary` CLI option for instant compliance visibility. Shows device compliance status, days remaining breakdown, deferral status, health status, and recommendations. Supports `--json` and `--csv` output formats. (issue #59)
+- **Multi-Language Support (Localization)** - Display dialog content in user's preferred system language. Built-in translations for 12 languages (en, fr, de, es, ja, zh-Hans, zh-Hant, pt-BR, it, nl, ko, ru). Admins can provide custom translations via `LocalizedDialogContent` configuration. Auto-detects system language with fallback chain. (issue #60)
+- **FleetSummary module** - Generates local health summary with device info, compliance metrics, and attention items
+- **LocalizationManager module** - Language detection, localized string resolution, and date/time formatting
+
+### New CLI Options
+- `--fleet-summary` - Generate fleet health summary report (local mode)
+- `--csv` - Output fleet summary as CSV (use with `--fleet-summary`)
+
+### New Configuration Options
+- `LocalizationSettings.Enabled` - Enable multi-language support (boolean, default: false)
+- `LocalizationSettings.DefaultLanguage` - Default language code (string, default: "en")
+- `LocalizationSettings.UseSystemLanguage` - Auto-detect system language (boolean, default: true)
+- `LocalizationSettings.SupportedLanguages` - Array of supported language codes
+- `LocalizedDialogContent` - Per-language translations for dialog text (title, message, buttons, etc.)
+
+### Changed
+- Version bumped to 1.5.0
+- JSON schema version updated to 1.5.0
+- `DialogController` now uses `LocalizationManager` for localized content when enabled
+
+### Built-in Translations
+The following languages have built-in translations for common UI elements:
+- English (en)
+- French (fr)
+- German (de)
+- Spanish (es)
+- Japanese (ja)
+- Chinese Simplified (zh-Hans)
+- Chinese Traditional (zh-Hant)
+- Portuguese - Brazil (pt-BR)
+- Italian (it)
+- Dutch (nl)
+- Korean (ko)
+- Russian (ru)
 
 ## [1.4.1] - 2025-12-13
 
