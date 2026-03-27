@@ -190,7 +190,7 @@ struct LocalizedDialogContent {
 
 // MARK: - Localization Manager
 
-class LocalizationManager {
+final class LocalizationManager {
     private let settings: LocalizationSettings
     private let localizedContent: LocalizedDialogContent
     private let currentLanguage: String

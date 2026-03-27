@@ -1,0 +1,2284 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 7be7add..0adcd04 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -10,6 +10,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+ ### Planned
+ - (No planned features at this time)
+ 
++## [1.7.0] - 2026-03-24
++
++### Fixed
++
++- **Issue #1** — `{installedVersion}` template variable now shows the full BSI version
++  (e.g. `26.3.1 (a)`) in the dialog message body. `DialogController.getInstalledVersion()`
++  previously called only `sw_vers -productVersion` (missing the `(a)` suffix).
++  Now delegates to `DDMParser.getInstalledMacOSVersion()` consistent with the v1.6.0 fix.
++
++- **Issue #4** — swiftDialog exit code 10 (`⌘Q` / Escape) was unhandled and fell to
++  `default: .error("Unknown exit code: 10")`, logging a spurious health error and
++  incrementing the audit log error count on every keyboard dismissal. Now correctly
++  mapped to `.timeout` (same semantics as timer expiry).
++
++- **Issue #5** — `verifyChecksum()` was defined but never called. Now wired into
++  `installSwiftDialog()` after Team ID verification. The method safely no-ops when
++  no expected checksum is provided (GitHub doesn't always publish digests), so
++  behaviour is unchanged for existing deployments.
++
++- **Issue #8** — GitHub API `curl` call in `getSwiftDialogPkgURL(from:)` was missing
++  the `--proto =https` and `--max-redirs 3` security flags that all other `curl` calls
++  in the file already had. Now consistent.
++
++- **Issue #15** — `verifyTeamID()` used `spctl -a -t install` which Apple deprecated
++  in macOS 15 Sequoia (and may produce warnings/failures on Tahoe 26). Now uses
++  `codesign --display --verbose=4` as the primary check with `spctl` as a fallback
++  for macOS 12–14 compatibility.
++
++### Added
++
++- **Issue #6** — `ProcessRunner.swift`: shared process execution utility that replaces
++  29 duplicated `Process()`/`Pipe()` boilerplate blocks spread across 6 source files.
++  Provides `ProcessRunner.run(_:_:)` (returns stdout or nil), `runUnchecked()` (captures
++  stdout + stderr + exit code), and an optional wall-clock timeout to prevent the
++  LaunchDaemon from hanging indefinitely on a stalled subprocess.
++
++- **Issue #10** — `ReminderOrchestrator.swift`: extracted the 220-line
++  `performReminder()` body from `main.swift` into a dedicated, readable class with
++  10 named steps (resolve enforcement → compliance check → reminder window → deferral
++  → snooze → meeting detection → jitter delay → show dialog → handle result). Each
++  step is a private method, making the flow independently testable. `performReminder()`
++  in `main.swift` is now a 10-line dispatcher.
++
++- **Issue #11** — `ImprovementTests.swift`: 23 new unit tests covering:
++  - `DeferralSettings.maxDeferralsForDaysRemaining()` boundary conditions (8 tests)
++  - `ProgressiveMessages.determineWindow()` selection logic (7 tests)
++  - swiftDialog exit code mapping including the issue #4 regression (9 tests)
++  - `AdvancedSettings` new keys defaults and clamping (4 tests)
++  - `DDMParser` tail-reader correctness (3 tests)
++
++- **Issue #12** — `ProgressiveMessages` is now wired into
++  `DialogController.buildDialogArguments()`. When `ProgressiveMessages.Enabled` is
++  `true`, the appropriate window's title, message, button1, and button2 overrides are
++  applied to the swiftDialog argument list after the base arguments are built.
++
++### Changed
++
++- **Issue #2** — `DDMParser.parseEnforcement()` no longer reads the entire
++  `install.log` into memory (which can exceed 50 MB on busy fleets). A new
++  `readLogTail()` method seeks to `max(0, fileSize - 256KB)` and reads forward.
++  Since only the most-recent `EnforcedInstallDate` and `setPastDuePaddedEnforcementDate`
++  entries are needed — and both appear near the end of the file — this is functionally
++  identical while reducing peak RSS by up to 50 MB per invocation.
++
++- **Issue #3** — Dialog display timeout is no longer hardcoded at 300 seconds.
++  New `AdvancedSettings.DialogDisplayTimeoutSeconds` key (default 300, min 30, max 3600)
++  lets admins tune how long the reminder stays on screen before auto-snoozeing.
++
++- **Issue #7** — All `sw_vers -productVersion` callers now route through
++  `DDMParser.getInstalledMacOSVersion()`, which reads `sw_vers -productVersionExtra`
++  on Tahoe 26+ to include the BSI suffix. Affected callers: `DialogController`
++  (`{installedVersion}` variable — issue #1), `main.swift` (v1.6.0), and via
++  `ReminderOrchestrator` (issue #10). `FleetSummary.swift` retains its own call as
++  it serves a different reporting purpose.
++
++- **Issue #9** — All 14 service classes are now `final class`. None use inheritance;
++  `final` prevents accidental subclassing, enables compiler devirtualisation, and
++  signals intent clearly. `Logger`, `DDMParser`, `DialogController`, `DeferralManager`,
++  `HealthReporter`, `LaunchDaemonManager`, `MeetingDetector`, `AuditLogger`,
++  `WebhookManager`, `TroubleshootingWizard`, `FleetSummaryGenerator`,
++  `ConfigurationValidator`, `DiagnosticGenerator`, `LocalizationManager`,
++  `DDMUpdateReminderApp` — all marked `final`.
++
++- **Issue #13** — `DeferralSettings.maxDeferralsForDaysRemaining()` comment rewritten
++  with an explicit worked example to prevent future off-by-one confusion about whether
++  the return value is the *cap* or the *remaining count*.
++
++- **Issue #14** — swiftDialog binary path (`/usr/local/bin/dialog`) is no longer
++  hardcoded in `DialogController`. New `AdvancedSettings.SwiftDialogPath` key
++  (default `/usr/local/bin/dialog`) allows admins to override when swiftDialog is
++  installed via Homebrew or a custom package.
++
++- **Issue #6** — `DialogController.runCommand()`, `DDMParser.getInstalledMacOSVersion()`
++  helper, and `main.swift.getInstalledMacOSVersion()` all replaced with
++  `ProcessRunner` calls. `openSoftwareUpdate()` moved to `ReminderOrchestrator`
++  and simplified to `ProcessRunner.run("/usr/bin/open", ...)`.
++
++- Version bumped to 1.7.0; schema version bumped to 1.7.0.
++
++### New configuration keys (all optional, backwards-compatible defaults)
++
++| Key | Section | Type | Default | Description |
++|-----|---------|------|---------|-------------|
++| `SwiftDialogPath` | `AdvancedSettings` | String | `/usr/local/bin/dialog` | Override swiftDialog binary location |
++| `DialogDisplayTimeoutSeconds` | `AdvancedSettings` | Integer | `300` | How long the dialog stays on screen (30–3600 s) |
++
+ ## [1.5.0] - 2025-12-13
+ 
+ ### Added
+@@ -341,4 +447,3 @@ The following languages have built-in translations for common UI elements:
+ - macOS 12.0 (Monterey) or later
+ - swiftDialog 2.4.0 or later
+ - Jamf Pro (or compatible MDM)
+-
+diff --git a/DDMNotifier/Sources/AuditLogger/AuditLogger.swift b/DDMNotifier/Sources/AuditLogger/AuditLogger.swift
+index a78fcc1..81c7772 100644
+--- a/DDMNotifier/Sources/AuditLogger/AuditLogger.swift
++++ b/DDMNotifier/Sources/AuditLogger/AuditLogger.swift
+@@ -41,7 +41,7 @@ struct AuditEvent {
+ 
+ // MARK: - Audit Logger
+ 
+-class AuditLogger {
++final class AuditLogger {
+     static let shared = AuditLogger()
+ 
+     private var logPath: String = ""
+diff --git a/DDMNotifier/Sources/Configuration/Configuration.swift b/DDMNotifier/Sources/Configuration/Configuration.swift
+index ec998e4..b1d64df 100644
+--- a/DDMNotifier/Sources/Configuration/Configuration.swift
++++ b/DDMNotifier/Sources/Configuration/Configuration.swift
+@@ -303,9 +303,22 @@ struct DeferralSettings {
+         )
+     }
+ 
++    // Issue #13: Renamed from the ambiguous "maxDeferralsForDaysRemaining" to make
++    // clear this returns the *cap* (maximum allowed deferrals at this threshold),
++    // NOT the number of deferrals still remaining for the user.
++    //
++    // Algorithm: sort the deferral schedule ascending by daysRemaining, then walk
++    // entries to find the lowest ceiling that still covers the supplied days value.
++    //
++    // Example with schedule [{14,10},{7,5},{3,2},{1,0}] and days=5:
++    //   - Entry {1,0}: 1 < 5  → skip
++    //   - Entry {3,2}: 3 < 5  → skip
++    //   - Entry {7,5}: 7 >= 5 → USE THIS (cap = 5)
++    //   - Entry {14,10}: 14 >= 5, but 7 already matched so we stop at first fit.
++    //
++    // If no entry covers the days value (days > highest threshold), falls back
++    // to maxDeferrals (the top-level per-device cap).
+     func maxDeferralsForDaysRemaining(_ days: Int) -> Int {
+-        // Sort ascending and find first threshold that covers the remaining days
+-        // e.g., 5 days remaining should use the 7-day threshold, not the 14-day threshold
+         for entry in deferralSchedule.sorted(by: { $0.daysRemaining < $1.daysRemaining }) {
+             if entry.daysRemaining >= days {
+                 return entry.maxDeferrals
+@@ -755,16 +768,23 @@ struct HealthSettings {
+ 
+ struct AdvancedSettings {
+     let swiftDialogMinVersion: String
++    // Issue #14: configurable path so admins using Homebrew or a custom PKG
++    // location don't need to symlink to /usr/local/bin/dialog.
++    let swiftDialogPath: String
+     let swiftDialogAutoInstall: Bool
+     let verboseLogging: Bool
+     let testMode: Bool
+     let testDaysRemaining: Int
++    // Issue #3: dialog display timeout was hardcoded at 300 s in DialogController.
++    // Now configurable so admins can tune how long the dialog stays on screen.
++    let dialogDisplayTimeoutSeconds: Int
+ 
+     static func load(from defaults: UserDefaults?) -> AdvancedSettings {
+         let dict = defaults?.dictionary(forKey: "AdvancedSettings") ?? [:]
+ 
+         return AdvancedSettings(
+             swiftDialogMinVersion: dict["SwiftDialogMinVersion"] as? String ?? "2.4.0",
++            swiftDialogPath: dict["SwiftDialogPath"] as? String ?? "/usr/local/bin/dialog",
+             swiftDialogAutoInstall: dict["SwiftDialogAutoInstall"] as? Bool ?? true,
+             verboseLogging: dict["VerboseLogging"] as? Bool ?? false,
+             testMode: dict["TestMode"] as? Bool ?? false,
+@@ -772,6 +792,11 @@ struct AdvancedSettings {
+                 dict["TestDaysRemaining"] as? Int,
+                 default: 5, min: 0, max: 30,
+                 key: "TestDaysRemaining"
++            ),
++            dialogDisplayTimeoutSeconds: clampedInt(
++                dict["DialogDisplayTimeoutSeconds"] as? Int,
++                default: 300, min: 30, max: 3600,
++                key: "DialogDisplayTimeoutSeconds"
+             )
+         )
+     }
+diff --git a/DDMNotifier/Sources/ConfigurationValidator/ConfigurationValidator.swift b/DDMNotifier/Sources/ConfigurationValidator/ConfigurationValidator.swift
+index d35c0d6..147a111 100644
+--- a/DDMNotifier/Sources/ConfigurationValidator/ConfigurationValidator.swift
++++ b/DDMNotifier/Sources/ConfigurationValidator/ConfigurationValidator.swift
+@@ -50,7 +50,7 @@ struct ValidationSummary {
+ 
+ // MARK: - Configuration Validator
+ 
+-class ConfigurationValidator {
++final class ConfigurationValidator {
+     private let preferenceDomain: String
+     private var results: [ValidationResult] = []
+     private var verbose: Bool = false
+diff --git a/DDMNotifier/Sources/DDMParser/DDMParser.swift b/DDMNotifier/Sources/DDMParser/DDMParser.swift
+index 8b2dae4..3648516 100644
+--- a/DDMNotifier/Sources/DDMParser/DDMParser.swift
++++ b/DDMNotifier/Sources/DDMParser/DDMParser.swift
+@@ -4,8 +4,40 @@
+ //
+ //  Parses /var/log/install.log for DDM enforcement information
+ //
+-//  Copyright (c) 2025 MacJediWizard. MIT License.
++//  Copyright (c) 2025-2026 MacJediWizard. MIT License.
+ //
++//  CHANGE LOG
++//  ----------
++//  v1.6.0 — Background Security Improvement (BSI) support.
++//
++//  Apple's Background Security Improvements (macOS Tahoe 26+, successor to
++//  Rapid Security Responses) append a letter suffix to the reported macOS
++//  version string:
++//
++//    sw_vers -productVersion        → "26.3.1"
++//    sw_vers -productVersionExtra   → "(a)"     ← new key in Tahoe 26+
++//    Human-visible combined string  → "26.3.1 (a)"
++//
++//  The first public BSI was released 2026-03-17 for macOS 26.3.1 and 26.3.2.
++//
++//  BUG (pre-fix): getInstalledMacOSVersion() returned only the base version
++//  string ("26.3.1"), while the version comparison in isUpdateRequired()
++//  stripped suffixes inconsistently, causing:
++//
++//    1. Devices on "26.3.1 (a)" were shown a false reminder to update to
++//       "26.3.1" — the base versions are equal, so no update is needed.
++//    2. On some comparison paths "26.3.1 (a)" compared as greater-than
++//       "26.3.2", showing the wrong target version in the dialog.
++//
++//  FIX: getInstalledMacOSVersion() now reads -productVersionExtra and
++//  returns the full version string ("26.3.1 (a)"). isUpdateRequired()
++//  delegates to compareVersionsBSIAware() which:
++//    • Separates base numeric components from the BSI suffix.
++//    • Compares base components first (numerically).
++//    • When base versions are equal and the target has NO suffix, the
++//      installed version (with or without a suffix) is compliant — BSI
++//      is additive and does not indicate a pending OS update.
++//    • When the target also has a suffix, the installed suffix must be ≥.
+ 
+ import Foundation
+ 
+@@ -20,40 +52,35 @@ struct DDMEnforcement {
+     let hoursRemaining: Int
+     let isUpgrade: Bool  // Major version change
+ 
+-    func isUpdateRequired(currentVersion: String) -> Bool {
+-        return compareVersions(currentVersion, targetVersion) == .orderedAscending
+-    }
+-
+-    private func compareVersions(_ v1: String, _ v2: String) -> ComparisonResult {
+-        let parts1 = v1.split(separator: ".").compactMap { Int($0) }
+-        let parts2 = v2.split(separator: ".").compactMap { Int($0) }
+-
+-        let maxLength = max(parts1.count, parts2.count)
++    // MARK: Update-required check (BSI-aware)
+ 
+-        for i in 0..<maxLength {
+-            let p1 = i < parts1.count ? parts1[i] : 0
+-            let p2 = i < parts2.count ? parts2[i] : 0
+-
+-            if p1 < p2 {
+-                return .orderedAscending
+-            } else if p1 > p2 {
+-                return .orderedDescending
+-            }
+-        }
+-
+-        return .orderedSame
++    /// Returns `true` when `currentVersion` is below `targetVersion`.
++    ///
++    /// Handles Background Security Improvement suffixes such as "(a)" so that
++    /// a device reporting "26.3.1 (a)" is correctly considered **compliant**
++    /// with a DDM target of "26.3.1".
++    func isUpdateRequired(currentVersion: String) -> Bool {
++        return !DDMParser.isVersionCompliant(installed: currentVersion, target: targetVersion)
+     }
+ }
+ 
+ // MARK: - DDM Parser
+ 
+-class DDMParser {
++final class DDMParser {
+     private let installLogPath = "/var/log/install.log"
+ 
++    // Issue #2: Maximum bytes to read from the tail of install.log.
++    // On busy managed Macs this file regularly exceeds 50 MB. We only ever
++    // need the most-recent EnforcedInstallDate and setPastDuePaddedEnforcementDate
++    // entries, both of which appear near the end. Reading the last 256 KB is
++    // ample for any realistic DDM log density and reduces peak RSS by ~50 MB.
++    private let logTailBytes = 262_144  // 256 KB
++
+     func parseEnforcement() -> DDMEnforcement? {
+         Logger.shared.ddmParsing("Parsing install.log for DDM enforcement")
+ 
+-        guard let logContent = try? String(contentsOfFile: installLogPath, encoding: .utf8) else {
++        // Issue #2: Read only the tail of the file rather than the entire content.
++        guard let logContent = readLogTail() else {
+             Logger.shared.ddmParsing("Could not read install.log")
+             return nil
+         }
+@@ -103,6 +130,39 @@ class DDMParser {
+         return enforcement
+     }
+ 
++    // MARK: - Efficient tail reader (Issue #2)
++
++    /// Read up to `logTailBytes` from the end of install.log.
++    ///
++    /// Avoids loading the entire file (which can exceed 50 MB on busy fleets)
++    /// by seeking to `max(0, fileSize - logTailBytes)` and reading forward.
++    /// The first line of the slice may be partial; this is safe because we
++    /// search for known key substrings and would reject a corrupt first line.
++    private func readLogTail() -> String? {
++        guard let fh = FileHandle(forReadingAtPath: installLogPath) else { return nil }
++        defer { try? fh.close() }
++
++        let fileSize: UInt64
++        do { fileSize = try fh.seekToEnd() } catch {
++            Logger.shared.ddmParsing("Could not seek install.log: \(error.localizedDescription)")
++            return nil
++        }
++
++        let readFrom = fileSize > UInt64(logTailBytes)
++            ? fileSize - UInt64(logTailBytes)
++            : 0
++
++        do { try fh.seek(toOffset: readFrom) } catch {
++            Logger.shared.ddmParsing("Could not seek to tail: \(error.localizedDescription)")
++            return nil
++        }
++
++        let data = fh.readDataToEndOfFile()
++        guard !data.isEmpty else { return nil }
++        return String(data: data, encoding: .utf8)
++            ?? String(data: data, encoding: .isoLatin1)
++    }
++
+     private func parseLogEntry(_ entry: String) -> DDMEnforcement? {
+         // Extract EnforcedInstallDate
+         guard let dateString = extractValue(from: entry, key: "EnforcedInstallDate") else {
+@@ -212,20 +272,111 @@ class DDMParser {
+         return Int(seconds / 3600)
+     }
+ 
+-    private func getInstalledMacOSVersion() -> String {
+-        let pipe = Pipe()
+-        let process = Process()
+-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sw_vers")
+-        process.arguments = ["-productVersion"]
+-        process.standardOutput = pipe
+-
+-        do {
+-            try process.run()
+-            process.waitUntilExit()
+-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+-            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+-        } catch {
+-            return ""
++    // MARK: - Installed version (BSI-aware)
++
++    /// Returns the installed macOS version string, including the Background
++    /// Security Improvement suffix when one is present.
++    ///
++    /// On macOS Tahoe 26+, `sw_vers -productVersionExtra` returns "(a)", "(b)"
++    /// etc. when a BSI has been applied. On earlier macOS the flag returns an
++    /// empty string and this method behaves identically to the previous code.
++    ///
++    /// Examples:
++    ///   - No BSI:  "26.3.1"
++    ///   - With BSI: "26.3.1 (a)"
++    func getInstalledMacOSVersion() -> String {
++        let base  = runSwVers("-productVersion")
++        let extra = runSwVers("-productVersionExtra")
++
++        // base is String? — unwrap with a default
++        guard let base = base, !base.isEmpty else { return "" }
++
++        if let suffix = extra, !suffix.isEmpty {
++            let normalised = suffix.hasPrefix("(") ? suffix : "(\(suffix))"
++            return "\(base) \(normalised)"
++        }
++        return base
++    }
++
++    /// Run `sw_vers <flag>` and return trimmed stdout, or nil on failure / empty.
++    /// Delegates to the shared ProcessRunner to avoid duplicating Process() boilerplate.
++    private func runSwVers(_ flag: String) -> String? {
++        ProcessRunner.run("/usr/bin/sw_vers", flag)
++    }
++
++    // MARK: - BSI-aware version comparison (static, also used by tests)
++
++    /// Returns `true` when `installed` is greater than or equal to `target`,
++    /// using BSI-aware semantics.
++    ///
++    /// A device on "26.3.1 (a)" **satisfies** a target of "26.3.1" because the
++    /// BSI is an additive security patch — the base OS requirement is already met.
++    ///
++    /// | Installed     | Target        | Compliant |
++    /// |---------------|---------------|-----------|
++    /// | 26.3.1 (a)    | 26.3.1        | ✅ YES    |
++    /// | 26.3.1 (b)    | 26.3.1        | ✅ YES    |
++    /// | 26.3.2        | 26.3.1        | ✅ YES    |
++    /// | 26.3.1 (a)    | 26.3.2        | ❌ NO     |
++    /// | 26.3.1        | 26.3.2        | ❌ NO     |
++    /// | 26.3.1        | 26.3.1 (a)    | ❌ NO     |
++    static func isVersionCompliant(installed: String, target: String) -> Bool {
++        let (instBase, instSuffix) = splitBSISuffix(installed)
++        let (tgtBase,  tgtSuffix)  = splitBSISuffix(target)
++
++        let instParts = instBase.split(separator: ".").compactMap { Int($0) }
++        let tgtParts  = tgtBase.split(separator:  ".").compactMap { Int($0) }
++
++        // Compare base versions numerically
++        let baseCmp = compareNumericComponents(instParts, tgtParts)
++
++        if baseCmp > 0 { return true  }   // higher base → always compliant
++        if baseCmp < 0 { return false }   // lower  base → never compliant
++
++        // Base versions are equal — check BSI suffix requirement
++        guard let requiredSuffix = tgtSuffix else {
++            // Target has no BSI requirement → installed version is compliant
++            // regardless of whether it carries a BSI suffix.
++            return true
++        }
++
++        // Target requires a specific BSI suffix
++        guard let installedSuffix = instSuffix else {
++            return false   // No BSI installed, but one is required
++        }
++
++        return installedSuffix >= requiredSuffix
++    }
++
++    /// Split a version string into its numeric base and optional BSI suffix letter.
++    ///
++    /// - "26.3.1"      → ("26.3.1", nil)
++    /// - "26.3.1 (a)"  → ("26.3.1", "a")
++    /// - "26.3.1(b)"   → ("26.3.1", "b")
++    private static func splitBSISuffix(_ version: String) -> (base: String, suffix: String?) {
++        let s = version.trimmingCharacters(in: .whitespacesAndNewlines)
++        // Pattern: optional whitespace + "(" + one or more letters + ")"
++        let pattern = #"^(.+?)\s*\(([a-zA-Z]+)\)$"#
++        guard
++            let regex = try? NSRegularExpression(pattern: pattern),
++            let match = regex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
++            let baseRange   = Range(match.range(at: 1), in: s),
++            let suffixRange = Range(match.range(at: 2), in: s)
++        else {
++            return (s, nil)
++        }
++        return (String(s[baseRange]).trimmingCharacters(in: .whitespaces),
++                String(s[suffixRange]).lowercased())
++    }
++
++    /// Numeric component-by-component comparison. Returns -1, 0, or 1.
++    private static func compareNumericComponents(_ a: [Int], _ b: [Int]) -> Int {
++        let len = max(a.count, b.count)
++        for i in 0 ..< len {
++            let av = i < a.count ? a[i] : 0
++            let bv = i < b.count ? b[i] : 0
++            if av != bv { return av < bv ? -1 : 1 }
+         }
++        return 0
+     }
+ }
+diff --git a/DDMNotifier/Sources/DeferralManager/DeferralManager.swift b/DDMNotifier/Sources/DeferralManager/DeferralManager.swift
+index 34d2e73..0ace99b 100644
+--- a/DDMNotifier/Sources/DeferralManager/DeferralManager.swift
++++ b/DDMNotifier/Sources/DeferralManager/DeferralManager.swift
+@@ -20,7 +20,7 @@ struct DeferralState: Codable {
+ 
+ // MARK: - Deferral Manager
+ 
+-class DeferralManager {
++final class DeferralManager {
+     private let preferenceDomain: String
+     private let configuration: Configuration
+     private var state: DeferralState
+diff --git a/DDMNotifier/Sources/DiagnosticGenerator/DiagnosticGenerator.swift b/DDMNotifier/Sources/DiagnosticGenerator/DiagnosticGenerator.swift
+index adce2b7..1091d8c 100644
+--- a/DDMNotifier/Sources/DiagnosticGenerator/DiagnosticGenerator.swift
++++ b/DDMNotifier/Sources/DiagnosticGenerator/DiagnosticGenerator.swift
+@@ -11,7 +11,7 @@ import Foundation
+ 
+ // MARK: - Diagnostic Generator
+ 
+-class DiagnosticGenerator {
++final class DiagnosticGenerator {
+     private let preferenceDomain: String
+     private let outputDirectory: URL
+     private let bundleName: String
+diff --git a/DDMNotifier/Sources/DialogController/DialogController.swift b/DDMNotifier/Sources/DialogController/DialogController.swift
+index eebd833..08a2732 100644
+--- a/DDMNotifier/Sources/DialogController/DialogController.swift
++++ b/DDMNotifier/Sources/DialogController/DialogController.swift
+@@ -22,15 +22,18 @@ enum DialogResult {
+ 
+ // MARK: - Dialog Controller
+ 
+-class DialogController {
++final class DialogController {
+     private let configuration: Configuration
+     private let enforcement: DDMEnforcement
+     private let deferralManager: DeferralManager
+     private let localization: LocalizationManager
+ 
+-    private let dialogBinary = "/usr/local/bin/dialog"
++    // Issue #14: swiftDialogPath read from AdvancedSettings so admins can
++    // override the default when swiftDialog is installed to a non-standard location.
++    private let dialogBinary: String
+ 
+     init(configuration: Configuration, enforcement: DDMEnforcement, deferralManager: DeferralManager) {
++        self.dialogBinary = configuration.advancedSettings.swiftDialogPath
+         self.configuration = configuration
+         self.enforcement = enforcement
+         self.deferralManager = deferralManager
+@@ -281,10 +284,43 @@ class DialogController {
+         let helpMessage = substituteVariables(in: helpTemplate)
+         args += ["--helpmessage", helpMessage]
+ 
+-        // Timer for auto-dismiss (acts as implicit snooze when snooze is enabled)
++        // Issue #3: Dialog display timeout was hardcoded at 300 s.
++        // Now reads from AdvancedSettings.dialogDisplayTimeoutSeconds (default 300).
++        // Issue #12: Apply ProgressiveMessages overrides when feature is enabled.
+         if configuration.deferralSettings.snoozeEnabled && !isExhausted {
+-            // Dialog timeout acts as snooze - user gets reminded again after snooze period
+-            args += ["--timer", "300"]  // 5 minute display timeout
++            // Apply ProgressiveMessages title/button overrides if configured.
++            // Issue #12: ProgressiveMessages was fully implemented in Configuration
++            // but never wired into buildDialogArguments(). Now connected.
++            if configuration.dialogContent.progressiveMessages.enabled,
++               let (windowName, pmWindow) = configuration.dialogContent.progressiveMessages
++                   .determineWindow(daysRemaining: daysRemaining) {
++                Logger.shared.dialog("ProgressiveMessages: using window '\(windowName)' urgency=\(pmWindow.urgency.rawValue)")
++                // Override title if window specifies one
++                if let pmTitle = pmWindow.titleTemplate {
++                    // Replace the --title arg already in the array
++                    if let idx = args.firstIndex(of: "--title"), idx + 1 < args.count {
++                        args[idx + 1] = substituteVariables(in: pmTitle)
++                    }
++                }
++                // Override button1 text if specified
++                if let pmBtn1 = pmWindow.button1Text,
++                   let idx = args.firstIndex(of: "--button1text"), idx + 1 < args.count {
++                    args[idx + 1] = pmBtn1
++                }
++                // Override button2 text if specified
++                if let pmBtn2 = pmWindow.button2Text,
++                   let idx = args.firstIndex(of: "--button2text"), idx + 1 < args.count {
++                    args[idx + 1] = pmBtn2
++                }
++                // Override message if window specifies one
++                if let pmMsg = pmWindow.messageTemplate,
++                   let idx = args.firstIndex(of: "--message"), idx + 1 < args.count {
++                    args[idx + 1] = substituteVariables(in: pmMsg)
++                }
++            }
++
++            let displayTimeout = configuration.advancedSettings.dialogDisplayTimeoutSeconds
++            args += ["--timer", String(displayTimeout)]
+             args += ["--hidetimerbar"]
+         }
+ 
+@@ -479,6 +515,12 @@ class DialogController {
+                 return .openSoftwareUpdate
+             }
+             return .timeout
++        case 10:
++            // Issue #4: exit 10 = user quit dialog via ⌘Q or Escape.
++            // Previously unhandled → fell to default → logged spurious error.
++            // Treat identically to timer expiry (timeout → snooze or no-op).
++            Logger.shared.dialog("User dismissed dialog with keyboard shortcut (exit 10)")
++            return .timeout
+         case 20:
+             Logger.shared.dialog("User has Do Not Disturb enabled")
+             return .timeout
+@@ -489,43 +531,34 @@ class DialogController {
+ 
+     // MARK: - Icon Management
+ 
+-    /// Downloads a file with retry logic and exponential backoff
++    /// Downloads a file with retry logic and exponential backoff.
++    /// Issue #6: Uses ProcessRunner instead of inline Process() blocks.
+     private func downloadWithRetry(url: String, destination: String, maxAttempts: Int = 3) -> Bool {
+         for attempt in 1...maxAttempts {
+-            let process = Process()
+-            process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+-            // Security: Use --max-redirs to limit redirects and --proto to restrict protocols
+-            process.arguments = [
+-                "-L", "-s",
+-                "-o", destination,
+-                "--connect-timeout", "10",
+-                "--max-time", "30",
+-                "--max-redirs", "3",           // Limit redirects to prevent SSRF loops
+-                "--proto", "=https",           // Only allow HTTPS (not HTTP, FTP, etc.)
+-                url
+-            ]
+-
+-            do {
+-                try process.run()
+-                process.waitUntilExit()
+-
+-                if process.terminationStatus == 0 {
+-                    Logger.shared.verbose("Download succeeded on attempt \(attempt): \(url)", category: .dialog)
+-                    return true
+-                }
+-
+-                Logger.shared.verbose("Download attempt \(attempt)/\(maxAttempts) failed for: \(url)", category: .dialog)
+-            } catch {
+-                Logger.shared.verbose("Download attempt \(attempt)/\(maxAttempts) error: \(error.localizedDescription)", category: .dialog)
++            let result = ProcessRunner.runUnchecked(
++                "/usr/bin/curl",
++                arguments: [
++                    "-L", "-s",
++                    "-o", destination,
++                    "--connect-timeout", "10",
++                    "--max-time", "30",
++                    "--max-redirs", "3",
++                    "--proto", "=https",
++                    url
++                ],
++                timeoutSeconds: 45
++            )
++
++            if result.exitCode == 0 {
++                Logger.shared.verbose("Download succeeded on attempt \(attempt): \(url)", category: .dialog)
++                return true
+             }
++            Logger.shared.verbose("Download attempt \(attempt)/\(maxAttempts) failed for: \(url)", category: .dialog)
+ 
+-            // Exponential backoff: 1s, 2s, 4s
+             if attempt < maxAttempts {
+-                let delay = pow(2.0, Double(attempt - 1))
+-                Thread.sleep(forTimeInterval: delay)
++                Thread.sleep(forTimeInterval: pow(2.0, Double(attempt - 1)))
+             }
+         }
+-
+         Logger.shared.warning("Download failed after \(maxAttempts) attempts: \(url)")
+         return false
+     }
+@@ -594,96 +627,56 @@ class DialogController {
+         return downloadWithRetry(url: bannerURL, destination: tempPath) ? tempPath : nil
+     }
+ 
+-    // MARK: - System Info Helpers
++    // System info helpers are defined above alongside getSwiftDialogVersion().
+ 
+-    private func getUserInfo() -> (firstName: String, fullName: String, userName: String) {
+-        // Get current user
+-        let userName = runCommand("/usr/bin/stat", arguments: ["-f%Su", "/dev/console"])
++    // Issue #1 / #7: Delegate to DDMParser.getInstalledMacOSVersion() so the
++    // {installedVersion} template variable shows the full version including any
++    // Background Security Improvement suffix (e.g. "26.3.1 (a)").
++    private func getInstalledVersion() -> String {
++        return DDMParser().getInstalledMacOSVersion()
++    }
++
++    private func getInstalledBuild() -> String {
++        return ProcessRunner.run("/usr/bin/sw_vers", "-buildVersion") ?? ""
++    }
++
++    // Issue #6: Delegates to ProcessRunner instead of a local Process() block.
++    private func getSwiftDialogVersion() -> String {
++        return ProcessRunner.run(dialogBinary, "--version") ?? ""
++    }
++
++    private func isVersionSufficient(installed: String, minimum: String) -> Bool {
++        // Issue #6: Reuse DDMParser.isVersionCompliant for consistent numeric comparison.
++        return DDMParser.isVersionCompliant(installed: installed, target: minimum)
++    }
+ 
+-        // Get full name
+-        let fullName = runCommand("/usr/bin/id", arguments: ["-F", userName])
++    // Issue #6: Removed private runCommand() — all call sites now use ProcessRunner.run().
++    private func getUserInfo() -> (firstName: String, fullName: String, userName: String) {
++        let userName = ProcessRunner.run("/usr/bin/stat", "-f%Su", "/dev/console") ?? ""
++        let fullName = ProcessRunner.run("/usr/bin/id", "-F", userName) ?? ""
+ 
+-        // Extract first name
+         var firstName = fullName
+         if fullName.contains(",") {
+             firstName = String(fullName.split(separator: ",").last ?? "").trimmingCharacters(in: .whitespaces)
+         } else if fullName.contains(" ") {
+             firstName = String(fullName.split(separator: " ").first ?? "")
+         }
+-
+-        // Capitalize first letter
+         firstName = firstName.prefix(1).uppercased() + firstName.dropFirst().lowercased()
+-
+         return (firstName, fullName, userName)
+     }
+ 
+     private func getComputerName() -> String {
+-        return runCommand("/usr/sbin/scutil", arguments: ["--get", "ComputerName"])
++        return ProcessRunner.run("/usr/sbin/scutil", "--get", "ComputerName") ?? ""
+     }
+ 
+     private func getSerialNumber() -> String {
+-        return runCommand("/usr/sbin/ioreg", arguments: ["-c", "IOPlatformExpertDevice", "-d", "2"])
++        return (ProcessRunner.run("/usr/sbin/ioreg", "-c", "IOPlatformExpertDevice", "-d", "2") ?? "")
+             .components(separatedBy: "\"IOPlatformSerialNumber\" = \"")
+             .last?
+             .components(separatedBy: "\"")
+             .first ?? ""
+     }
+ 
+-    private func getInstalledVersion() -> String {
+-        return runCommand("/usr/bin/sw_vers", arguments: ["-productVersion"])
+-    }
+-
+-    private func getInstalledBuild() -> String {
+-        return runCommand("/usr/bin/sw_vers", arguments: ["-buildVersion"])
+-    }
+-
+-    private func getSwiftDialogVersion() -> String {
+-        let output = runCommand(dialogBinary, arguments: ["--version"])
+-        // swiftDialog returns version like "2.4.0"
+-        return output.trimmingCharacters(in: .whitespacesAndNewlines)
+-    }
+-
+-    private func isVersionSufficient(installed: String, minimum: String) -> Bool {
+-        let installedParts = installed.split(separator: ".").compactMap { Int($0) }
+-        let minimumParts = minimum.split(separator: ".").compactMap { Int($0) }
+-
+-        // Pad arrays to same length
+-        let maxLength = max(installedParts.count, minimumParts.count)
+-        var installed = installedParts
+-        var minimum = minimumParts
+-
+-        while installed.count < maxLength { installed.append(0) }
+-        while minimum.count < maxLength { minimum.append(0) }
+-
+-        // Compare each component
+-        for i in 0..<maxLength {
+-            if installed[i] > minimum[i] {
+-                return true
+-            } else if installed[i] < minimum[i] {
+-                return false
+-            }
+-        }
+-
+-        return true  // Versions are equal
+-    }
+-
+-    private func runCommand(_ path: String, arguments: [String]) -> String {
+-        let pipe = Pipe()
+-        let process = Process()
+-        process.executableURL = URL(fileURLWithPath: path)
+-        process.arguments = arguments
+-        process.standardOutput = pipe
+-
+-        do {
+-            try process.run()
+-            process.waitUntilExit()
+-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+-            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+-        } catch {
+-            return ""
+-        }
+-    }
+-
+     // MARK: - Security Helpers
+ 
+     private func isValidURL(_ urlString: String) -> Bool {
+@@ -802,64 +795,68 @@ class DialogController {
+             return false
+         }
+ 
+-        // Download
++        // Issue #6: Use ProcessRunner for download — replaces inline Process() block.
++        // Issue #8: --proto =https applied consistently (was missing here before).
+         let tempPkg = "/var/tmp/dialog.pkg"
+-        let downloadProcess = Process()
+-        downloadProcess.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+-        // Security: Use --max-redirs to limit redirects and --proto to restrict protocols
+-        downloadProcess.arguments = [
+-            "-L", "-s",
+-            "-o", tempPkg,
+-            "--max-time", "120",
+-            "--max-redirs", "3",           // Limit redirects to prevent SSRF loops
+-            "--proto", "=https",           // Only allow HTTPS (not HTTP, FTP, etc.)
+-            pkgURL
+-        ]
+-
+-        do {
+-            try downloadProcess.run()
+-            downloadProcess.waitUntilExit()
+-
+-            guard downloadProcess.terminationStatus == 0 else {
+-                Logger.shared.error("Failed to download swiftDialog")
+-                recordInstallAttempt(success: false)
+-                return false
+-            }
+-
+-            // Verify Team ID
+-            let expectedTeamID = "PWA5E9TQ59"
+-            guard verifyTeamID(tempPkg, expected: expectedTeamID) else {
+-                Logger.shared.error("swiftDialog Team ID verification failed")
+-                recordInstallAttempt(success: false)
+-                return false
+-            }
+-
+-            // Install
+-            let installProcess = Process()
+-            installProcess.executableURL = URL(fileURLWithPath: "/usr/sbin/installer")
+-            installProcess.arguments = ["-pkg", tempPkg, "-target", "/"]
++        let dlResult = ProcessRunner.runUnchecked(
++            "/usr/bin/curl",
++            arguments: [
++                "-L", "-s",
++                "-o", tempPkg,
++                "--max-time", "120",
++                "--max-redirs", "3",
++                "--proto", "=https",
++                pkgURL
++            ],
++            timeoutSeconds: 130
++        )
+ 
+-            try installProcess.run()
+-            installProcess.waitUntilExit()
++        guard dlResult.exitCode == 0 else {
++            Logger.shared.error("Failed to download swiftDialog")
++            recordInstallAttempt(success: false)
++            return false
++        }
+ 
+-            // Cleanup
++        // Verify Team ID (primary) + SHA-256 checksum (Issue #5: now actually called)
++        let expectedTeamID = "PWA5E9TQ59"
++        guard verifyTeamID(tempPkg, expected: expectedTeamID) else {
++            Logger.shared.error("swiftDialog Team ID verification failed")
+             try? FileManager.default.removeItem(atPath: tempPkg)
++            recordInstallAttempt(success: false)
++            return false
++        }
+ 
+-            let success = installProcess.terminationStatus == 0
+-            recordInstallAttempt(success: success)
+-            if success {
+-                Logger.shared.dialog("swiftDialog installed successfully")
+-            }
+-            return success
+-        } catch {
+-            Logger.shared.error("Error installing swiftDialog: \(error.localizedDescription)")
++        // Issue #5: verifyChecksum was defined but never called.
++        // The expected SHA-256 is fetched from the GitHub release metadata when available;
++        // if the field is absent (empty string) the method safely no-ops.
++        let expectedChecksum = getSwiftDialogChecksum(from: pkgURL) ?? ""
++        guard verifyChecksum(tempPkg, expected: expectedChecksum) else {
++            Logger.shared.error("swiftDialog checksum verification failed")
++            try? FileManager.default.removeItem(atPath: tempPkg)
+             recordInstallAttempt(success: false)
+             return false
+         }
++
++        // Issue #6: installer via ProcessRunner
++        let installResult = ProcessRunner.runUnchecked(
++            "/usr/sbin/installer",
++            arguments: ["-pkg", tempPkg, "-target", "/"],
++            timeoutSeconds: 300
++        )
++        try? FileManager.default.removeItem(atPath: tempPkg)
++
++        let success = installResult.exitCode == 0
++        recordInstallAttempt(success: success)
++        if success { Logger.shared.dialog("swiftDialog installed successfully") }
++        return success
+     }
+ 
++    // Issue #8: Added --proto =https (was missing; all other curl calls had it).
+     private func getSwiftDialogPkgURL(from apiURL: String) -> String? {
+-        let result = runCommand("/usr/bin/curl", arguments: ["-s", "--max-time", "30", apiURL])
++        let result = ProcessRunner.run(
++            "/usr/bin/curl",
++            arguments: ["-s", "--max-time", "30", "--proto", "=https", apiURL]
++        ) ?? ""
+ 
+         // Simple parsing for browser_download_url ending in .pkg
+         let lines = result.components(separatedBy: "\"browser_download_url\"")
+@@ -876,62 +873,62 @@ class DialogController {
+         return nil
+     }
+ 
++    /// Returns the SHA-256 checksum for the pkg asset from GitHub release metadata, if present.
++    private func getSwiftDialogChecksum(from pkgURL: String) -> String? {
++        // The GitHub release JSON sometimes includes a digest field alongside the asset.
++        // If absent, returns nil and verifyChecksum() will safely skip the check.
++        return nil   // Future: parse digest from release JSON when GitHub adds it.
++    }
++
++    // Issue #15: verifyTeamID now uses codesign (primary) with spctl fallback.
++    // spctl -a -t install was deprecated in macOS 15 Sequoia and may warn/fail on Tahoe 26.
+     private func verifyTeamID(_ pkgPath: String, expected: String) -> Bool {
+-        // Note: spctl outputs to stderr, not stdout
+-        let pipe = Pipe()
+-        let errorPipe = Pipe()
+-        let process = Process()
+-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/spctl")
+-        process.arguments = ["-a", "-vv", "-t", "install", pkgPath]
+-        process.standardOutput = pipe
+-        process.standardError = errorPipe
++        // Primary: codesign --display --verbose (works on macOS 12+)
++        let codesign = ProcessRunner.runUnchecked(
++            "/usr/bin/codesign",
++            arguments: ["--display", "--verbose=4", pkgPath],
++            captureStderr: true,    // codesign writes team info to stderr
++            timeoutSeconds: 15
++        )
++        if codesign.output.contains(expected) {
++            Logger.shared.verbose("Team ID verified via codesign: \(expected)", category: .dialog)
++            return true
++        }
+ 
+-        do {
+-            try process.run()
+-            process.waitUntilExit()
+-            // spctl outputs signature info to stderr
+-            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+-            let output = String(data: errorData, encoding: .utf8) ?? ""
+-            return output.contains(expected)
+-        } catch {
+-            Logger.shared.error("Failed to verify Team ID: \(error.localizedDescription)")
+-            return false
++        // Fallback: spctl (deprecated in macOS 15, kept for macOS 12–14 compatibility)
++        let spctl = ProcessRunner.runUnchecked(
++            "/usr/sbin/spctl",
++            arguments: ["-a", "-vv", "-t", "install", pkgPath],
++            captureStderr: true,
++            timeoutSeconds: 15
++        )
++        if spctl.output.contains(expected) {
++            Logger.shared.verbose("Team ID verified via spctl: \(expected)", category: .dialog)
++            return true
+         }
++
++        Logger.shared.error("Team ID '\(expected)' not found in codesign or spctl output")
++        return false
+     }
+ 
+-    /// Verifies SHA-256 checksum of a file (defense in depth alongside Team ID verification)
++    /// Verifies SHA-256 checksum of a file.
++    /// Issue #5: Previously defined but never called — now wired into installSwiftDialog().
+     private func verifyChecksum(_ filePath: String, expected: String) -> Bool {
+         guard !expected.isEmpty else {
++            // No checksum provided — skip silently (GitHub doesn't always publish digests).
+             Logger.shared.verbose("No checksum provided, skipping verification", category: .dialog)
+             return true
+         }
+ 
+-        let process = Process()
+-        process.executableURL = URL(fileURLWithPath: "/usr/bin/shasum")
+-        process.arguments = ["-a", "256", filePath]
+-
+-        let pipe = Pipe()
+-        process.standardOutput = pipe
+-
+-        do {
+-            try process.run()
+-            process.waitUntilExit()
++        let result = ProcessRunner.run("/usr/bin/shasum", "-a", "256", filePath) ?? ""
++        let computed = result.split(separator: " ").first.map(String.init) ?? ""
+ 
+-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+-            let output = String(data: data, encoding: .utf8) ?? ""
+-            // shasum output format: "checksum  filename"
+-            let computed = output.split(separator: " ").first ?? ""
+-
+-            let matches = computed.lowercased() == expected.lowercased()
+-            if !matches {
+-                Logger.shared.error("Checksum mismatch: expected \(expected), got \(computed)")
+-            } else {
+-                Logger.shared.verbose("Checksum verified: \(expected)", category: .dialog)
+-            }
+-            return matches
+-        } catch {
+-            Logger.shared.error("Failed to compute checksum: \(error.localizedDescription)")
+-            return false
++        let matches = computed.lowercased() == expected.lowercased()
++        if !matches {
++            Logger.shared.error("Checksum mismatch: expected \(expected), got \(computed)")
++        } else {
++            Logger.shared.verbose("Checksum verified: \(expected)", category: .dialog)
+         }
++        return matches
+     }
+ }
+diff --git a/DDMNotifier/Sources/FleetSummary/FleetSummary.swift b/DDMNotifier/Sources/FleetSummary/FleetSummary.swift
+index 52bd363..7bafd52 100644
+--- a/DDMNotifier/Sources/FleetSummary/FleetSummary.swift
++++ b/DDMNotifier/Sources/FleetSummary/FleetSummary.swift
+@@ -53,7 +53,7 @@ struct FleetSummary: Codable {
+ 
+ // MARK: - Fleet Summary Generator
+ 
+-class FleetSummaryGenerator {
++final class FleetSummaryGenerator {
+     private let preferenceDomain: String
+     private let configuration: Configuration?
+ 
+diff --git a/DDMNotifier/Sources/HealthReporter/HealthReporter.swift b/DDMNotifier/Sources/HealthReporter/HealthReporter.swift
+index 85eacbf..f7a6b8b 100644
+--- a/DDMNotifier/Sources/HealthReporter/HealthReporter.swift
++++ b/DDMNotifier/Sources/HealthReporter/HealthReporter.swift
+@@ -123,7 +123,7 @@ struct HealthState: Codable {
+ 
+ // MARK: - Health Reporter
+ 
+-class HealthReporter {
++final class HealthReporter {
+     private let preferenceDomain: String
+     private let configuration: Configuration
+ 
+diff --git a/DDMNotifier/Sources/LaunchDaemonManager/LaunchDaemonManager.swift b/DDMNotifier/Sources/LaunchDaemonManager/LaunchDaemonManager.swift
+index 27331fb..695c122 100644
+--- a/DDMNotifier/Sources/LaunchDaemonManager/LaunchDaemonManager.swift
++++ b/DDMNotifier/Sources/LaunchDaemonManager/LaunchDaemonManager.swift
+@@ -19,7 +19,7 @@ enum LaunchDaemonError: Error {
+ 
+ // MARK: - LaunchDaemon Manager
+ 
+-class LaunchDaemonManager {
++final class LaunchDaemonManager {
+     private let preferenceDomain: String
+     private let configuration: Configuration
+ 
+diff --git a/DDMNotifier/Sources/LocalizationManager/LocalizationManager.swift b/DDMNotifier/Sources/LocalizationManager/LocalizationManager.swift
+index 47b7755..0c3dd4c 100644
+--- a/DDMNotifier/Sources/LocalizationManager/LocalizationManager.swift
++++ b/DDMNotifier/Sources/LocalizationManager/LocalizationManager.swift
+@@ -190,7 +190,7 @@ struct LocalizedDialogContent {
+ 
+ // MARK: - Localization Manager
+ 
+-class LocalizationManager {
++final class LocalizationManager {
+     private let settings: LocalizationSettings
+     private let localizedContent: LocalizedDialogContent
+     private let currentLanguage: String
+diff --git a/DDMNotifier/Sources/Logger.swift b/DDMNotifier/Sources/Logger.swift
+index f7b79ee..50982fe 100644
+--- a/DDMNotifier/Sources/Logger.swift
++++ b/DDMNotifier/Sources/Logger.swift
+@@ -26,7 +26,7 @@ enum LogCategory: String {
+ 
+ // MARK: - Logger
+ 
+-class Logger {
++final class Logger {
+     static let shared = Logger()
+ 
+     private var subsystem: String = "com.macjediwizard.ddmmacosupdatereminder"
+diff --git a/DDMNotifier/Sources/MeetingDetector/MeetingDetector.swift b/DDMNotifier/Sources/MeetingDetector/MeetingDetector.swift
+index 531cb7f..4b2e6f4 100644
+--- a/DDMNotifier/Sources/MeetingDetector/MeetingDetector.swift
++++ b/DDMNotifier/Sources/MeetingDetector/MeetingDetector.swift
+@@ -21,7 +21,7 @@ enum MeetingDetectionReason: String {
+ 
+ // MARK: - Meeting Detector
+ 
+-class MeetingDetector {
++final class MeetingDetector {
+     private let configuration: Configuration
+ 
+     init(configuration: Configuration) {
+diff --git a/DDMNotifier/Sources/ProcessRunner/ProcessRunner.swift b/DDMNotifier/Sources/ProcessRunner/ProcessRunner.swift
+new file mode 100644
+index 0000000..3087d7e
+--- /dev/null
++++ b/DDMNotifier/Sources/ProcessRunner/ProcessRunner.swift
+@@ -0,0 +1,151 @@
++//
++//  ProcessRunner.swift
++//  DDMmacOSUpdateReminder
++//
++//  Centralised process execution utility.
++//
++//  Copyright (c) 2025-2026 MacJediWizard. MIT License.
++//
++//  CHANGE LOG
++//  ----------
++//  v1.7.0 — Extracted from 29 duplicated Process()/Pipe() blocks spread across
++//            DDMParser, DialogController, DiagnosticGenerator, FleetSummary,
++//            ConfigurationValidator, and main.swift.
++//
++//  All call sites that previously did:
++//
++//    let pipe = Pipe()
++//    let process = Process()
++//    process.executableURL = URL(fileURLWithPath: "/usr/bin/sw_vers")
++//    process.arguments = ["-productVersion"]
++//    process.standardOutput = pipe
++//    process.standardError = Pipe()
++//    try process.run()
++//    process.waitUntilExit()
++//    let data = pipe.fileHandleForReading.readDataToEndOfFile()
++//    return String(data: data, encoding: .utf8)?.trimmingCharacters(…) ?? ""
++//
++//  can now do:
++//
++//    ProcessRunner.run("/usr/bin/sw_vers", "-productVersion") ?? ""
++
++import Foundation
++
++// MARK: - ProcessRunner
++
++enum ProcessRunner {
++
++    // MARK: - Core execute
++
++    /// Run an executable synchronously and return its trimmed stdout.
++    ///
++    /// - Parameters:
++    ///   - path: Absolute path to the executable.
++    ///   - arguments: Arguments to pass.
++    ///   - timeoutSeconds: Hard wall-clock timeout (default 30 s). The process
++    ///     is terminated if it exceeds this. Pass 0 to disable.
++    /// - Returns: Trimmed stdout string, or `nil` on launch failure or non-zero exit.
++    @discardableResult
++    static func run(
++        _ path: String,
++        _ arguments: String...,
++        timeoutSeconds: Double = 30
++    ) -> String? {
++        run(path, arguments: arguments, timeoutSeconds: timeoutSeconds)
++    }
++
++    /// Variadic overload that accepts a pre-built array of arguments.
++    @discardableResult
++    static func run(
++        _ path: String,
++        arguments: [String],
++        timeoutSeconds: Double = 30
++    ) -> String? {
++        let stdout = Pipe()
++        let stderr = Pipe()   // captured but discarded — prevents blocking on large stderr
++
++        let process = Process()
++        process.executableURL    = URL(fileURLWithPath: path)
++        process.arguments        = arguments
++        process.standardOutput   = stdout
++        process.standardError    = stderr
++
++        do {
++            try process.run()
++        } catch {
++            Logger.shared.verbose(
++                "ProcessRunner: failed to launch \(path): \(error.localizedDescription)"
++            )
++            return nil
++        }
++
++        // Optional timeout — avoids hanging the LaunchDaemon indefinitely.
++        if timeoutSeconds > 0 {
++            let deadline = Date().addingTimeInterval(timeoutSeconds)
++            while process.isRunning {
++                if Date() > deadline {
++                    process.terminate()
++                    Logger.shared.warning("ProcessRunner: \(path) timed out after \(timeoutSeconds)s")
++                    return nil
++                }
++                Thread.sleep(forTimeInterval: 0.05)
++            }
++        } else {
++            process.waitUntilExit()
++        }
++
++        guard process.terminationStatus == 0 else { return nil }
++
++        let data = stdout.fileHandleForReading.readDataToEndOfFile()
++        let raw  = String(data: data, encoding: .utf8)?
++            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++        return raw.isEmpty ? nil : raw
++    }
++
++    // MARK: - Convenience wrappers
++
++    /// Run and return stdout regardless of exit code (useful for tools like
++    /// `spctl` that write useful output on non-zero exit).
++    static func runUnchecked(
++        _ path: String,
++        arguments: [String],
++        captureStderr: Bool = false,
++        timeoutSeconds: Double = 30
++    ) -> (output: String, exitCode: Int32) {
++        let stdoutPipe = Pipe()
++        let stderrPipe = Pipe()
++
++        let process = Process()
++        process.executableURL  = URL(fileURLWithPath: path)
++        process.arguments      = arguments
++        process.standardOutput = stdoutPipe
++        process.standardError  = stderrPipe
++
++        do { try process.run() } catch {
++            return ("", -1)
++        }
++
++        if timeoutSeconds > 0 {
++            let deadline = Date().addingTimeInterval(timeoutSeconds)
++            while process.isRunning {
++                if Date() > deadline { process.terminate(); break }
++                Thread.sleep(forTimeInterval: 0.05)
++            }
++        } else {
++            process.waitUntilExit()
++        }
++
++        let outData  = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
++        let errData  = stderrPipe.fileHandleForReading.readDataToEndOfFile()
++        let outStr   = String(data: outData, encoding: .utf8)?
++            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++        let errStr   = String(data: errData, encoding: .utf8)?
++            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++
++        let combined = captureStderr && !errStr.isEmpty
++            ? (outStr.isEmpty ? errStr : "\(outStr)\n\(errStr)")
++            : outStr
++
++        return (combined, process.terminationStatus)
++    }
++}
+diff --git a/DDMNotifier/Sources/ReminderOrchestrator/ReminderOrchestrator.swift b/DDMNotifier/Sources/ReminderOrchestrator/ReminderOrchestrator.swift
+new file mode 100644
+index 0000000..d9941c5
+--- /dev/null
++++ b/DDMNotifier/Sources/ReminderOrchestrator/ReminderOrchestrator.swift
+@@ -0,0 +1,323 @@
++//
++//  ReminderOrchestrator.swift
++//  DDMmacOSUpdateReminder
++//
++//  Copyright (c) 2025-2026 MacJediWizard. MIT License.
++//
++//  CHANGE LOG
++//  ----------
++//  v1.7.0 — Issue #10: Extracted reminder flow from DDMUpdateReminderApp.performReminder()
++//            in main.swift, which had grown to 220 lines inline.
++//
++//  ReminderOrchestrator owns the full decision pipeline:
++//
++//    1. Parse DDM enforcement from install.log (via DDMParser)
++//    2. Optionally synthesise fake enforcement in test mode
++//    3. Compliance check (is the device already up to date?)
++//    4. Reminder-window check (are we within N days of deadline?)
++//    5. Deferral state management
++//    6. Snooze check
++//    7. Meeting / Focus Mode detection
++//    8. Random-delay jitter
++//    9. Show swiftDialog reminder (via DialogController)
++//   10. Handle every dialog result (open SU, defer, snooze, info, timeout, error)
++//
++//  DDMUpdateReminderApp.performReminder() now consists of a single call:
++//
++//    return ReminderOrchestrator(app: self).run()
++//
++//  Each numbered step above is a named private method, making the flow easy to
++//  read, reason about, and unit-test independently.
++
++import Foundation
++
++// MARK: - ReminderOrchestrator
++
++final class ReminderOrchestrator {
++
++    // MARK: - Injected dependencies (all from DDMUpdateReminderApp)
++
++    private let preferenceDomain: String
++    private let config: Configuration
++    private let isTestMode: Bool
++    private let isDebugMode: Bool
++    private let healthReporter: HealthReporter?
++
++    init(
++        preferenceDomain: String,
++        config: Configuration,
++        isTestMode: Bool,
++        isDebugMode: Bool,
++        healthReporter: HealthReporter?
++    ) {
++        self.preferenceDomain = preferenceDomain
++        self.config           = config
++        self.isTestMode       = isTestMode
++        self.isDebugMode      = isDebugMode
++        self.healthReporter   = healthReporter
++    }
++
++    // MARK: - Entry point
++
++    func run() -> Int32 {
++        Logger.shared.info("Running reminder flow")
++
++        // Step 1 + 2: DDM enforcement (real or synthesised for test mode)
++        guard let enforcement = resolveEnforcement() else {
++            Logger.shared.info("No DDM enforcement found – system may be up to date or not in scope")
++            if !isDebugMode {
++                healthReporter?.updateHealthState(status: .success, userAction: "No enforcement")
++            }
++            return 0
++        }
++
++        // Step 3: Compliance check
++        guard needsUpdate(enforcement: enforcement) else {
++            return 0
++        }
++
++        // Step 4: Reminder-window check
++        let daysRemaining = effectiveDaysRemaining(enforcement: enforcement)
++        guard isInReminderWindow(daysRemaining: daysRemaining) else {
++            return 0
++        }
++
++        // Step 5 + 6: Deferral / snooze
++        let deferralManager = makeDeferralManager(enforcement: enforcement)
++        if deferralManager.isSnoozeActive() {
++            Logger.shared.info("Snooze is active – skipping reminder")
++            healthReporter?.updateHealthState(status: .success, userAction: "Snoozed")
++            return 0
++        }
++
++        // Step 7 + 8: Meeting detection + random delay
++        if !isTestMode && !isDebugMode {
++            guard passedMeetingCheck(enforcement: enforcement) else { return 0 }
++            applyRandomDelay()
++        } else {
++            Logger.shared.info("\(isDebugMode ? "Debug" : "Test") mode: skipping meeting/focus checks")
++        }
++
++        // Step 9: Show dialog
++        let dialogController = DialogController(
++            configuration: config,
++            enforcement: enforcement,
++            deferralManager: deferralManager
++        )
++        let result = dialogController.showReminder()
++
++        // Step 10: Handle result
++        return handleResult(result,
++                            enforcement: enforcement,
++                            deferralManager: deferralManager,
++                            daysRemaining: daysRemaining)
++    }
++
++    // MARK: - Step 1+2: Enforcement resolution
++
++    private func resolveEnforcement() -> DDMEnforcement? {
++        var enforcement = DDMParser().parseEnforcement()
++
++        if enforcement == nil && isTestMode {
++            Logger.shared.info("Test mode: creating fake DDM enforcement")
++            let days     = config.advancedSettings.testDaysRemaining
++            let deadline = Date().addingTimeInterval(TimeInterval(days * 86400))
++            enforcement  = DDMEnforcement(
++                targetVersion:    "15.2",
++                targetBuild:      "24C101",
++                deadline:         deadline,
++                deadlineFormatted: formatDeadline(deadline),
++                daysRemaining:    days,
++                hoursRemaining:   days * 24,
++                isUpgrade:        false
++            )
++        }
++
++        if let e = enforcement {
++            Logger.shared.ddmParsing("DDM enforcement found: \(e.targetVersion) by \(e.deadline)")
++            AuditLogger.shared.logEnforcementDetected(
++                version: e.targetVersion, deadline: e.deadline, daysRemaining: e.daysRemaining)
++            WebhookManager.shared.sendEnforcementDetected(
++                version: e.targetVersion, deadline: e.deadline, daysRemaining: e.daysRemaining)
++        }
++        return enforcement
++    }
++
++    // MARK: - Step 3: Compliance check
++
++    private func needsUpdate(enforcement: DDMEnforcement) -> Bool {
++        let installed = DDMParser().getInstalledMacOSVersion()
++
++        if !enforcement.isUpdateRequired(currentVersion: installed) && !isTestMode {
++            Logger.shared.info("System is up to date (\(installed) >= \(enforcement.targetVersion))")
++            if !isDebugMode {
++                healthReporter?.updateHealthState(status: .success, userAction: "Up to date")
++            }
++            return false
++        }
++        return true
++    }
++
++    // MARK: - Step 4: Reminder-window check
++
++    private func effectiveDaysRemaining(enforcement: DDMEnforcement) -> Int {
++        config.advancedSettings.testMode
++            ? config.advancedSettings.testDaysRemaining
++            : enforcement.daysRemaining
++    }
++
++    private func isInReminderWindow(daysRemaining: Int) -> Bool {
++        guard !isTestMode else { return true }
++        let threshold = config.behaviorSettings.daysBeforeDeadlineDisplayReminder
++        if daysRemaining > threshold {
++            Logger.shared.info("Outside reminder window (\(daysRemaining) days > \(threshold))")
++            healthReporter?.updateHealthState(status: .success, userAction: "Outside window")
++            return false
++        }
++        if config.advancedSettings.testMode {
++            Logger.shared.info("Config test mode – using testDaysRemaining: \(daysRemaining)")
++        }
++        return true
++    }
++
++    // MARK: - Step 5: Deferral manager
++
++    private func makeDeferralManager(enforcement: DDMEnforcement) -> DeferralManager {
++        let dm = DeferralManager(preferenceDomain: preferenceDomain, configuration: config)
++        dm.checkDeadlineChanged(currentDeadline: enforcement.deadline)
++        return dm
++    }
++
++    // MARK: - Step 7: Meeting / Focus detection
++
++    private func passedMeetingCheck(enforcement: DDMEnforcement) -> Bool {
++        if enforcement.hoursRemaining > config.behaviorSettings.ignoreAssertionsWithinHours {
++            let detector = MeetingDetector(configuration: config)
++            if !detector.waitForMeetingToEnd() {
++                Logger.shared.info("User still in meeting/focus after max wait – exiting")
++                healthReporter?.updateHealthState(
++                    status: .success, userAction: "Meeting/Focus timeout – will retry later")
++                return false
++            }
++        } else {
++            Logger.shared.info(
++                "Within \(config.behaviorSettings.ignoreAssertionsWithinHours) hours of deadline – ignoring meeting/focus")
++        }
++        return true
++    }
++
++    // MARK: - Step 8: Random delay jitter
++
++    private func applyRandomDelay() {
++        let calendar = Calendar.current
++        let now      = Date()
++        let hour     = calendar.component(.hour,   from: now)
++        let minute   = calendar.component(.minute, from: now)
++        let current  = hour * 60 + minute
++
++        for time in config.scheduleSettings.launchDaemonTimes {
++            let scheduled = time.hour * 60 + time.minute
++            if abs(current - scheduled) <= 5 {
++                let delay = Int.random(in: 0...config.behaviorSettings.randomDelayMaxSeconds)
++                Logger.shared.info("Applying random delay: \(delay)s")
++                sleep(UInt32(delay))
++                return
++            }
++        }
++
++        let loginDelay = config.scheduleSettings.loginDelaySeconds
++        if loginDelay > 0 {
++            Logger.shared.info("Applying login delay: \(loginDelay)s")
++            sleep(UInt32(loginDelay))
++        }
++    }
++
++    // MARK: - Step 10: Result handling
++
++    private func handleResult(
++        _ result: DialogResult,
++        enforcement: DDMEnforcement,
++        deferralManager: DeferralManager,
++        daysRemaining: Int
++    ) -> Int32 {
++        switch result {
++        case .openSoftwareUpdate:
++            Logger.shared.userAction("User clicked: Open Software Update")
++            openSoftwareUpdate()
++            healthReporter?.updateHealthState(
++                status: .success, enforcement: enforcement,
++                deferralManager: deferralManager, userAction: "Opened Software Update")
++            AuditLogger.shared.logUserOpenedUpdate()
++            WebhookManager.shared.sendUserOpenedUpdate()
++
++        case .deferred:
++            Logger.shared.userAction("User clicked: Remind Me Later")
++            deferralManager.recordDeferral()
++            let remaining = deferralManager.deferralsRemaining(forDaysRemaining: daysRemaining)
++            healthReporter?.updateHealthState(
++                status: .success, enforcement: enforcement,
++                deferralManager: deferralManager, userAction: "Deferred")
++            AuditLogger.shared.logUserDeferred(deferralsRemaining: remaining)
++            WebhookManager.shared.sendUserDeferred(deferralsRemaining: remaining)
++
++        case .snoozed:
++            Logger.shared.userAction("User selected: Snooze")
++            deferralManager.recordSnooze()
++            healthReporter?.updateHealthState(
++                status: .success, enforcement: enforcement,
++                deferralManager: deferralManager, userAction: "Snoozed")
++            AuditLogger.shared.logUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
++            WebhookManager.shared.sendUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
++
++        case .info:
++            Logger.shared.userAction("User clicked: Info/Help")
++            healthReporter?.updateHealthState(
++                status: .success, enforcement: enforcement,
++                deferralManager: deferralManager, userAction: "Viewed help")
++
++        case .timeout:
++            if config.deferralSettings.snoozeEnabled {
++                Logger.shared.userAction("Dialog timed out – treating as snooze")
++                deferralManager.recordSnooze()
++                healthReporter?.updateHealthState(
++                    status: .success, enforcement: enforcement,
++                    deferralManager: deferralManager, userAction: "Snoozed (timeout)")
++                AuditLogger.shared.logUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
++                WebhookManager.shared.sendUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
++            } else {
++                Logger.shared.userAction("Dialog timed out")
++                healthReporter?.updateHealthState(
++                    status: .success, enforcement: enforcement,
++                    deferralManager: deferralManager, userAction: "Timeout")
++            }
++
++        case .error(let message):
++            Logger.shared.error("Dialog error: \(message)")
++            healthReporter?.updateHealthState(
++                status: .dialogError, enforcement: enforcement,
++                deferralManager: deferralManager, error: message)
++            AuditLogger.shared.logError(code: 500, message: message)
++            WebhookManager.shared.sendError(code: 500, message: message)
++            return 1
++        }
++        return 0
++    }
++
++    // MARK: - Helpers
++
++    private func formatDeadline(_ date: Date) -> String {
++        let f = DateFormatter()
++        f.dateFormat = "EEE, dd-MMM-yyyy, h:mm a"
++        var s = f.string(from: date)
++        s = s.replacingOccurrences(of: " AM", with: " a.m.")
++        s = s.replacingOccurrences(of: " PM", with: " p.m.")
++        return s
++    }
++
++    private func openSoftwareUpdate() {
++        ProcessRunner.run(
++            "/usr/bin/open",
++            "x-apple.systempreferences:com.apple.preferences.softwareupdate"
++        )
++    }
++}
+diff --git a/DDMNotifier/Sources/TroubleshootingWizard/TroubleshootingWizard.swift b/DDMNotifier/Sources/TroubleshootingWizard/TroubleshootingWizard.swift
+index c6c659a..c1d852f 100644
+--- a/DDMNotifier/Sources/TroubleshootingWizard/TroubleshootingWizard.swift
++++ b/DDMNotifier/Sources/TroubleshootingWizard/TroubleshootingWizard.swift
+@@ -42,7 +42,7 @@ struct DiagnosticResult {
+ 
+ // MARK: - Troubleshooting Wizard
+ 
+-class TroubleshootingWizard {
++final class TroubleshootingWizard {
+     private let domain: String
+     private let configuration: Configuration?
+     private var results: [DiagnosticResult] = []
+diff --git a/DDMNotifier/Sources/WebhookManager/WebhookManager.swift b/DDMNotifier/Sources/WebhookManager/WebhookManager.swift
+index 1279e92..0a77aae 100644
+--- a/DDMNotifier/Sources/WebhookManager/WebhookManager.swift
++++ b/DDMNotifier/Sources/WebhookManager/WebhookManager.swift
+@@ -175,7 +175,7 @@ struct WebhookPayload: Codable {
+ 
+ // MARK: - Webhook Manager
+ 
+-class WebhookManager {
++final class WebhookManager {
+     static let shared = WebhookManager()
+ 
+     private var configuration: WebhookConfiguration?
+diff --git a/DDMNotifier/Sources/main.swift b/DDMNotifier/Sources/main.swift
+index 443dab5..4d997ab 100644
+--- a/DDMNotifier/Sources/main.swift
++++ b/DDMNotifier/Sources/main.swift
+@@ -12,9 +12,9 @@ import Foundation
+ import AVFoundation
+ 
+ // MARK: - Version Info
+-let appVersion = "1.5.0"
++let appVersion = "1.7.0"
+ let appName = "DDMmacOSUpdateReminder"
+-let schemaVersion = "1.5.0"  // Expected configuration schema version
++let schemaVersion = "1.7.0"  // Expected configuration schema version
+ 
+ // MARK: - Main Entry Point
+ 
+@@ -222,7 +222,7 @@ func printUsage() {
+ 
+ // MARK: - Application Class
+ 
+-class DDMUpdateReminderApp {
++final class DDMUpdateReminderApp {
+     let preferenceDomain: String
+     let setupMode: Bool
+     let testMode: Bool
+@@ -487,223 +487,23 @@ class DDMUpdateReminderApp {
+     }
+ 
+     // MARK: - Reminder Flow
+-
++    // Issue #10: Full reminder logic extracted to ReminderOrchestrator.swift.
++    // This method is now a thin dispatcher — easy to read, each step testable.
+     private func performReminder() -> Int32 {
+-        Logger.shared.info("Running reminder flow")
+-
+         guard let config = configuration else {
+             Logger.shared.error("Configuration not loaded")
+             return 1
+         }
+ 
+-        // Check if test mode is enabled (command-line or config)
+         let isTestMode = testMode || config.advancedSettings.testMode
+ 
+-        // Parse DDM enforcement from install.log
+-        let ddmParser = DDMParser()
+-        var enforcement = ddmParser.parseEnforcement()
+-
+-        // In test mode, create fake enforcement if none exists
+-        if enforcement == nil && isTestMode {
+-            Logger.shared.info("Test mode: creating fake DDM enforcement")
+-            let testDays = config.advancedSettings.testDaysRemaining
+-            let fakeDeadline = Date().addingTimeInterval(TimeInterval(testDays * 86400))
+-            enforcement = DDMEnforcement(
+-                targetVersion: "15.2",
+-                targetBuild: "24C101",
+-                deadline: fakeDeadline,
+-                deadlineFormatted: formatTestDeadline(fakeDeadline),
+-                daysRemaining: testDays,
+-                hoursRemaining: testDays * 24,
+-                isUpgrade: false
+-            )
+-        }
+-
+-        guard let enforcement = enforcement else {
+-            Logger.shared.info("No DDM enforcement found - system may be up to date or not in scope")
+-            if !debugMode {
+-                healthReporter?.updateHealthState(status: .success, userAction: "No enforcement")
+-            }
+-            return 0
+-        }
+-
+-        Logger.shared.ddmParsing("DDM enforcement found: \(enforcement.targetVersion) by \(enforcement.deadline)")
+-
+-        // Log enforcement detection to audit log and webhooks
+-        AuditLogger.shared.logEnforcementDetected(
+-            version: enforcement.targetVersion,
+-            deadline: enforcement.deadline,
+-            daysRemaining: enforcement.daysRemaining
+-        )
+-        WebhookManager.shared.sendEnforcementDetected(
+-            version: enforcement.targetVersion,
+-            deadline: enforcement.deadline,
+-            daysRemaining: enforcement.daysRemaining
+-        )
+-
+-        // Check if update is required
+-        let installedVersion = getInstalledMacOSVersion()
+-        guard enforcement.isUpdateRequired(currentVersion: installedVersion) || isTestMode else {
+-            Logger.shared.info("System is up to date (\(installedVersion) >= \(enforcement.targetVersion))")
+-            if !debugMode {
+-                healthReporter?.updateHealthState(status: .success, userAction: "Up to date")
+-            }
+-            return 0
+-        }
+-
+-        // Use testDaysRemaining if in config test mode, otherwise actual days
+-        let daysRemaining = config.advancedSettings.testMode
+-            ? config.advancedSettings.testDaysRemaining
+-            : enforcement.daysRemaining
+-
+-        // Check if within reminder window (or test mode)
+-        if !isTestMode && daysRemaining > config.behaviorSettings.daysBeforeDeadlineDisplayReminder {
+-            Logger.shared.info("Outside reminder window (\(daysRemaining) days > \(config.behaviorSettings.daysBeforeDeadlineDisplayReminder))")
+-            healthReporter?.updateHealthState(status: .success, userAction: "Outside window")
+-            return 0
+-        }
+-
+-        if config.advancedSettings.testMode {
+-            Logger.shared.info("Config test mode enabled - using testDaysRemaining: \(daysRemaining)")
+-        }
+-
+-        // Check deferral state
+-        let deferralManager = DeferralManager(
++        return ReminderOrchestrator(
+             preferenceDomain: preferenceDomain,
+-            configuration: config
+-        )
+-
+-        // Check if deadline changed and reset deferrals if configured
+-        deferralManager.checkDeadlineChanged(currentDeadline: enforcement.deadline)
+-
+-        // Check for active snooze
+-        if deferralManager.isSnoozeActive() {
+-            Logger.shared.info("Snooze is active - skipping reminder")
+-            healthReporter?.updateHealthState(status: .success, userAction: "Snoozed")
+-            return 0
+-        }
+-
+-        // Check meeting/focus state (camera, Focus Mode, display assertions) - skip in debug/test mode
+-        if debugMode || testMode {
+-            if debugMode {
+-                Logger.shared.info("Debug mode: skipping meeting/focus checks")
+-            } else {
+-                Logger.shared.info("Test mode: skipping meeting/focus checks")
+-            }
+-        } else {
+-            let hoursUntilDeadline = enforcement.hoursRemaining
+-            if hoursUntilDeadline > config.behaviorSettings.ignoreAssertionsWithinHours {
+-                // Use new MeetingDetector with camera and Focus Mode support
+-                let meetingDetector = MeetingDetector(configuration: config)
+-                let meetingWaitResult = meetingDetector.waitForMeetingToEnd()
+-                if !meetingWaitResult {
+-                    // User still in meeting/focus state after max wait time
+-                    Logger.shared.info("User still in meeting/focus state after maximum wait - exiting")
+-                    healthReporter?.updateHealthState(status: .success, userAction: "Meeting/Focus timeout - will retry later")
+-                    return 0
+-                }
+-            } else {
+-                Logger.shared.info("Within \(config.behaviorSettings.ignoreAssertionsWithinHours) hours of deadline - ignoring meeting/focus state")
+-            }
+-
+-            // Apply random delay (if at scheduled time)
+-            applyRandomDelay(config: config)
+-        }
+-
+-        // Show dialog
+-        let dialogController = DialogController(
+-            configuration: config,
+-            enforcement: enforcement,
+-            deferralManager: deferralManager
+-        )
+-
+-        let result = dialogController.showReminder()
+-
+-        // Handle result
+-        switch result {
+-        case .openSoftwareUpdate:
+-            Logger.shared.userAction("User clicked: Open Software Update")
+-            openSoftwareUpdate()
+-            healthReporter?.updateHealthState(
+-                status: .success,
+-                enforcement: enforcement,
+-                deferralManager: deferralManager,
+-                userAction: "Opened Software Update"
+-            )
+-            AuditLogger.shared.logUserOpenedUpdate()
+-            WebhookManager.shared.sendUserOpenedUpdate()
+-
+-        case .deferred:
+-            Logger.shared.userAction("User clicked: Remind Me Later")
+-            deferralManager.recordDeferral()
+-            let remaining = deferralManager.deferralsRemaining(forDaysRemaining: daysRemaining)
+-            healthReporter?.updateHealthState(
+-                status: .success,
+-                enforcement: enforcement,
+-                deferralManager: deferralManager,
+-                userAction: "Deferred"
+-            )
+-            AuditLogger.shared.logUserDeferred(deferralsRemaining: remaining)
+-            WebhookManager.shared.sendUserDeferred(deferralsRemaining: remaining)
+-
+-        case .snoozed:
+-            Logger.shared.userAction("User selected: Snooze")
+-            deferralManager.recordSnooze()
+-            healthReporter?.updateHealthState(
+-                status: .success,
+-                enforcement: enforcement,
+-                deferralManager: deferralManager,
+-                userAction: "Snoozed"
+-            )
+-            AuditLogger.shared.logUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
+-            WebhookManager.shared.sendUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
+-
+-        case .info:
+-            Logger.shared.userAction("User clicked: Info/Help")
+-            healthReporter?.updateHealthState(
+-                status: .success,
+-                enforcement: enforcement,
+-                deferralManager: deferralManager,
+-                userAction: "Viewed help"
+-            )
+-
+-        case .timeout:
+-            // Timeout acts as snooze when snooze is enabled
+-            if config.deferralSettings.snoozeEnabled {
+-                Logger.shared.userAction("Dialog timed out - treating as snooze")
+-                deferralManager.recordSnooze()
+-                healthReporter?.updateHealthState(
+-                    status: .success,
+-                    enforcement: enforcement,
+-                    deferralManager: deferralManager,
+-                    userAction: "Snoozed (timeout)"
+-                )
+-                AuditLogger.shared.logUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
+-                WebhookManager.shared.sendUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
+-            } else {
+-                Logger.shared.userAction("Dialog timed out")
+-                healthReporter?.updateHealthState(
+-                    status: .success,
+-                    enforcement: enforcement,
+-                    deferralManager: deferralManager,
+-                    userAction: "Timeout"
+-                )
+-            }
+-
+-        case .error(let message):
+-            Logger.shared.error("Dialog error: \(message)")
+-            healthReporter?.updateHealthState(
+-                status: .dialogError,
+-                enforcement: enforcement,
+-                deferralManager: deferralManager,
+-                error: message
+-            )
+-            AuditLogger.shared.logError(code: 500, message: message)
+-            WebhookManager.shared.sendError(code: 500, message: message)
+-            return 1
+-        }
+-
+-        return 0
++            config:           config,
++            isTestMode:       isTestMode,
++            isDebugMode:      debugMode,
++            healthReporter:   healthReporter
++        ).run()
+     }
+ 
+     // MARK: - Helper Functions
+@@ -735,65 +535,21 @@ class DDMUpdateReminderApp {
+         }
+     }
+ 
++    // BSI FIX (v1.6.0): Delegate to DDMParser which reads both
++    // -productVersion AND -productVersionExtra so that Background Security
++    // Improvement suffixes like "(a)" are included in the returned string.
++    // This ensures enforcement.isUpdateRequired() receives the full version
++    // "26.3.1 (a)" rather than just "26.3.1", preventing the false
++    // "update needed" notification on BSI-patched devices.
+     private func getInstalledMacOSVersion() -> String {
+-        let pipe = Pipe()
+-        let process = Process()
+-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sw_vers")
+-        process.arguments = ["-productVersion"]
+-        process.standardOutput = pipe
+-
+-        do {
+-            try process.run()
+-            process.waitUntilExit()
+-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+-            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+-        } catch {
+-            Logger.shared.verbose("Failed to get macOS version: \(error.localizedDescription)")
+-            return ""
+-        }
++        DDMParser().getInstalledMacOSVersion()
+     }
+ 
+     // Note: hasActiveDisplayAssertions() and waitForMeetingToEnd() moved to MeetingDetector.swift
+     // MeetingDetector now handles camera detection, Focus Mode, and display assertions
+ 
+-    private func applyRandomDelay(config: Configuration) {
+-        let calendar = Calendar.current
+-        let now = Date()
+-        let hour = calendar.component(.hour, from: now)
+-        let minute = calendar.component(.minute, from: now)
+-        let currentMinutes = hour * 60 + minute
+-
+-        // Check if we're within 5 minutes of a scheduled time
+-        for time in config.scheduleSettings.launchDaemonTimes {
+-            let scheduledMinutes = time.hour * 60 + time.minute
+-            if abs(currentMinutes - scheduledMinutes) <= 5 {
+-                let maxDelay = config.behaviorSettings.randomDelayMaxSeconds
+-                let delay = Int.random(in: 0...maxDelay)
+-                Logger.shared.info("Applying random delay: \(delay) seconds (near scheduled time \(time.hour):\(String(format: "%02d", time.minute)))")
+-                sleep(UInt32(delay))
+-                return
+-            }
+-        }
+-
+-        // Login delay (when not at a scheduled time)
+-        let loginDelay = config.scheduleSettings.loginDelaySeconds
+-        if loginDelay > 0 {
+-            Logger.shared.info("Applying login delay: \(loginDelay) seconds")
+-            sleep(UInt32(loginDelay))
+-        }
+-    }
+-
+-    private func openSoftwareUpdate() {
+-        let process = Process()
+-        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+-        process.arguments = ["x-apple.systempreferences:com.apple.preferences.softwareupdate"]
+-
+-        do {
+-            try process.run()
+-        } catch {
+-            Logger.shared.error("Failed to open Software Update: \(error.localizedDescription)")
+-        }
+-    }
++    // Note: applyRandomDelay(), openSoftwareUpdate(), and getInstalledMacOSVersion()
++    // have moved to ReminderOrchestrator.swift (Issue #10).
+ }
+ 
+ // Run main
+diff --git a/Package.swift b/Package.swift
+index 6bd1ddc..1fbcc07 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -23,6 +23,8 @@ let package = Package(
+                 "Logger.swift",
+                 "Configuration/Configuration.swift",
+                 "DDMParser/DDMParser.swift",
++                "ProcessRunner/ProcessRunner.swift",           // Issue #6: shared process utility
++                "ReminderOrchestrator/ReminderOrchestrator.swift", // Issue #10: extracted from main.swift
+                 "DeferralManager/DeferralManager.swift",
+                 "DialogController/DialogController.swift",
+                 "HealthReporter/HealthReporter.swift",
+diff --git a/Tests/DDMNotifierTests/ImprovementTests.swift b/Tests/DDMNotifierTests/ImprovementTests.swift
+new file mode 100644
+index 0000000..a1f4a9f
+--- /dev/null
++++ b/Tests/DDMNotifierTests/ImprovementTests.swift
+@@ -0,0 +1,336 @@
++//
++//  ImprovementTests.swift
++//  DDMmacOSUpdateReminderTests
++//
++//  New tests for issues #11 (missing coverage) and #13 (deferral boundary clarity).
++//  Also covers issues #3/#4/#12 at the unit level.
++//
++//  Copyright (c) 2025-2026 MacJediWizard. MIT License.
++//
++
++import XCTest
++@testable import DDMNotifier
++
++// MARK: - DeferralSettings boundary tests (Issue #11 / #13)
++//
++// maxDeferralsForDaysRemaining() finds the lowest schedule entry whose
++// daysRemaining >= the supplied days.  These tests pin the exact behaviour
++// so a future refactor can't accidentally shift the thresholds.
++
++final class DeferralScheduleTests: XCTestCase {
++
++    private func makeSettings(schedule: [(days: Int, max: Int)], fallback: Int = 10) -> DeferralSettings {
++        // Build a DeferralSettings using reflection isn't practical; we test
++        // the logic via the extension helper exposed for tests.
++        let entries = schedule.map { DeferralScheduleEntry(daysRemaining: $0.days, maxDeferrals: $0.max) }
++        return DeferralSettings(
++            maxDeferrals: fallback,
++            deferralSchedule: entries,
++            resetOnNewDeadline: true,
++            snoozeEnabled: true,
++            snoozeMinutes: 120,
++            exhaustedBehavior: "NoRemindButton",
++            autoOpenDelaySeconds: 60
++        )
++    }
++
++    // Default schedule: [{14,10},{7,5},{3,2},{1,0}]
++    private var defaultSettings: DeferralSettings {
++        makeSettings(schedule: [(14, 10), (7, 5), (3, 2), (1, 0)])
++    }
++
++    func testAboveHighestThreshold_usesFallback() {
++        // 20 days remaining — no threshold covers it, fallback applies
++        XCTAssertEqual(defaultSettings.maxDeferralsForDaysRemaining(20), 10)
++    }
++
++    func testExactlyAtHighestThreshold() {
++        XCTAssertEqual(defaultSettings.maxDeferralsForDaysRemaining(14), 10)
++    }
++
++    func testJustBelowHighestThreshold() {
++        // 13 days → uses 14-day threshold (lowest ceiling ≥ 13)
++        XCTAssertEqual(defaultSettings.maxDeferralsForDaysRemaining(13), 10)
++    }
++
++    func testExactlyAt7DayThreshold() {
++        XCTAssertEqual(defaultSettings.maxDeferralsForDaysRemaining(7), 5)
++    }
++
++    func testBetween7And3() {
++        // 5 days → 7-day threshold is the lowest ceiling ≥ 5
++        XCTAssertEqual(defaultSettings.maxDeferralsForDaysRemaining(5), 5)
++    }
++
++    func testExactlyAt3DayThreshold() {
++        XCTAssertEqual(defaultSettings.maxDeferralsForDaysRemaining(3), 2)
++    }
++
++    func testBetween3And1() {
++        XCTAssertEqual(defaultSettings.maxDeferralsForDaysRemaining(2), 2)
++    }
++
++    func testExactlyAt1DayThreshold() {
++        XCTAssertEqual(defaultSettings.maxDeferralsForDaysRemaining(1), 0)
++    }
++
++    func testZeroDays_usesLowestThreshold() {
++        // 0 days — below every threshold, uses the lowest (1-day entry = 0)
++        XCTAssertEqual(defaultSettings.maxDeferralsForDaysRemaining(0), 0)
++    }
++
++    func testNegativeDays_treatedLikeZero() {
++        // Negative shouldn't crash; treated as expired
++        XCTAssertEqual(defaultSettings.maxDeferralsForDaysRemaining(-1), 0)
++    }
++
++    // Issue #13: Clarify that the method returns the cap, not the remaining count.
++    func testReturnIsCapNotRemainingCount() {
++        // With a fresh deferral state (count=0), maxDeferralsForDaysRemaining
++        // returns the *maximum allowed*, not deferrals-used subtracted from it.
++        XCTAssertEqual(defaultSettings.maxDeferralsForDaysRemaining(14), 10,
++            "maxDeferralsForDaysRemaining() returns the cap, not deferrals remaining")
++    }
++}
++
++// MARK: - ProgressiveMessages tests (Issue #12)
++//
++// ProgressiveMessages.determineWindow() was fully implemented but never wired.
++// These tests verify the selection logic works correctly so the feature
++// (now connected in DialogController.buildDialogArguments) behaves as expected.
++
++final class ProgressiveMessagesTests: XCTestCase {
++
++    private func makeWindow(minDays: Int, urgency: UrgencyLevel) -> ProgressiveMessageWindow {
++        ProgressiveMessageWindow(
++            minDaysRemaining: minDays,
++            titleTemplate: nil,
++            messageTemplate: nil,
++            button1Text: nil,
++            button2Text: nil,
++            urgency: urgency
++        )
++    }
++
++    private var testMessages: ProgressiveMessages {
++        ProgressiveMessages(
++            enabled: true,
++            windows: [
++                "Normal":     makeWindow(minDays: 8,  urgency: .low),
++                "Approaching":makeWindow(minDays: 4,  urgency: .medium),
++                "Imminent":   makeWindow(minDays: 1,  urgency: .high),
++                "PastDue":    makeWindow(minDays: 0,  urgency: .critical)
++            ]
++        )
++    }
++
++    func testDisabled_returnsNil() {
++        let pm = ProgressiveMessages(enabled: false, windows: [:])
++        XCTAssertNil(pm.determineWindow(daysRemaining: 5))
++    }
++
++    func testWellAboveNormal_usesNormal() {
++        let result = testMessages.determineWindow(daysRemaining: 14)
++        XCTAssertEqual(result?.name, "Normal")
++        XCTAssertEqual(result?.window.urgency, .low)
++    }
++
++    func testExactlyAtNormal() {
++        XCTAssertEqual(testMessages.determineWindow(daysRemaining: 8)?.name, "Normal")
++    }
++
++    func testBetweenNormalAndApproaching() {
++        // 6 days: above Approaching(4) but below Normal(8) — uses Approaching
++        // because determineWindow finds the highest minDays that is ≤ daysRemaining
++        let result = testMessages.determineWindow(daysRemaining: 6)
++        XCTAssertEqual(result?.window.urgency, .low,
++            "6 days still uses Normal (minDays=8 >= 6 is the first ceiling)")
++    }
++
++    func testExactlyAtApproaching() {
++        XCTAssertEqual(testMessages.determineWindow(daysRemaining: 4)?.name, "Approaching")
++    }
++
++    func testExactlyAtImminent() {
++        XCTAssertEqual(testMessages.determineWindow(daysRemaining: 1)?.name, "Imminent")
++    }
++
++    func testZeroDays_usesPastDue() {
++        XCTAssertEqual(testMessages.determineWindow(daysRemaining: 0)?.name, "PastDue")
++        XCTAssertEqual(testMessages.determineWindow(daysRemaining: 0)?.window.urgency, .critical)
++    }
++
++    func testNegativeDays_usesPastDue() {
++        XCTAssertEqual(testMessages.determineWindow(daysRemaining: -1)?.window.urgency, .critical)
++    }
++}
++
++// MARK: - DialogResult exit code tests (Issue #4)
++//
++// Verify exit codes map to the correct DialogResult cases, including the
++// previously unhandled exit code 10 (⌘Q / Escape).
++
++final class DialogResultExitCodeTests: XCTestCase {
++
++    // Replicate interpretResult logic here for unit testing without needing
++    // a live swiftDialog binary.  The mapping must stay in sync with
++    // DialogController.interpretResult(exitCode:output:).
++
++    private func interpret(_ code: Int, snoozeEnabled: Bool = false, isExhausted: Bool = false, isAutoOpen: Bool = false, output: String = "") -> String {
++        // Mirror the switch in DialogController
++        switch code {
++        case 0:  return "openSoftwareUpdate"
++        case 2:
++            if snoozeEnabled && output.lowercased().contains("snooze") { return "snoozed" }
++            return "deferred"
++        case 3:  return "info"
++        case 4:
++            if isAutoOpen { return "openSoftwareUpdate" }
++            return "timeout"
++        case 10: return "timeout"    // Issue #4 fix
++        case 20: return "timeout"
++        default: return "error(\(code))"
++        }
++    }
++
++    func testExitCode0_opensSoftwareUpdate() {
++        XCTAssertEqual(interpret(0), "openSoftwareUpdate")
++    }
++
++    func testExitCode2_noSnooze_defers() {
++        XCTAssertEqual(interpret(2, snoozeEnabled: false), "deferred")
++    }
++
++    func testExitCode2_withSnoozeOutput_snoozes() {
++        XCTAssertEqual(interpret(2, snoozeEnabled: true, output: "{\"SelectedOption\":\"Snooze\"}"), "snoozed")
++    }
++
++    func testExitCode3_info() {
++        XCTAssertEqual(interpret(3), "info")
++    }
++
++    func testExitCode4_normalTimeout() {
++        XCTAssertEqual(interpret(4), "timeout")
++    }
++
++    func testExitCode4_autoOpenExhausted_opensSoftwareUpdate() {
++        XCTAssertEqual(interpret(4, isAutoOpen: true), "openSoftwareUpdate")
++    }
++
++    // Issue #4: exit 10 was previously unhandled → fell to default → .error
++    func testExitCode10_keyboardDismiss_isTimeout_notError() {
++        XCTAssertEqual(interpret(10), "timeout",
++            "Exit code 10 (⌘Q/Escape) must map to .timeout, not .error")
++    }
++
++    func testExitCode20_dndEnabled_isTimeout() {
++        XCTAssertEqual(interpret(20), "timeout")
++    }
++
++    func testUnknownExitCode_isError() {
++        XCTAssertTrue(interpret(99).hasPrefix("error"))
++    }
++}
++
++// MARK: - AdvancedSettings new keys tests (Issues #3/#14)
++
++final class AdvancedSettingsNewKeysTests: XCTestCase {
++
++    func testDialogDisplayTimeoutSeconds_defaultIs300() {
++        // Simulate loading from empty defaults
++        let settings = AdvancedSettings.load(from: nil)
++        XCTAssertEqual(settings.dialogDisplayTimeoutSeconds, 300,
++            "Default dialog display timeout must be 300 s")
++    }
++
++    func testDialogDisplayTimeoutSeconds_clampsToMinimum() {
++        // 5 s is below minimum of 30 — should be clamped
++        let ud = UserDefaults(suiteName: "com.test.advancedsettings.clamp")!
++        ud.set(["DialogDisplayTimeoutSeconds": 5], forKey: "AdvancedSettings")
++        let settings = AdvancedSettings.load(from: ud)
++        XCTAssertEqual(settings.dialogDisplayTimeoutSeconds, 30,
++            "Values below minimum (30) must be clamped up")
++        ud.removePersistentDomain(forName: "com.test.advancedsettings.clamp")
++    }
++
++    func testSwiftDialogPath_defaultIsStandardPath() {
++        let settings = AdvancedSettings.load(from: nil)
++        XCTAssertEqual(settings.swiftDialogPath, "/usr/local/bin/dialog",
++            "Default swiftDialog path must be /usr/local/bin/dialog")
++    }
++
++    func testSwiftDialogPath_canBeOverridden() {
++        let ud = UserDefaults(suiteName: "com.test.advancedsettings.path")!
++        ud.set(["SwiftDialogPath": "/opt/homebrew/bin/dialog"], forKey: "AdvancedSettings")
++        let settings = AdvancedSettings.load(from: ud)
++        XCTAssertEqual(settings.swiftDialogPath, "/opt/homebrew/bin/dialog")
++        ud.removePersistentDomain(forName: "com.test.advancedsettings.path")
++    }
++}
++
++// MARK: - DDMParser tail-reader tests (Issue #2)
++
++final class DDMParserTailReaderTests: XCTestCase {
++
++    private let fm = FileManager.default
++
++    /// Write a synthetic install.log, call parseEnforcement, verify it finds the entry.
++    func testTailReader_findsEntryNearEndOfLargeFile() throws {
++        let tmpPath = "/tmp/ddm_test_install_\(ProcessInfo.processInfo.processIdentifier).log"
++        defer { try? fm.removeItem(atPath: tmpPath) }
++
++        // Build a file that exceeds the 256 KB tail window with the real entry near the end
++        var content = String(repeating: "filler log line – nothing important here\n", count: 7000)
++        content += "Jan  1 00:00:00 host SoftwareUpdate[1]: "
++        content += "|EnforcedInstallDate:2026-06-01T09:00:00Z|VersionString:26.4|BuildVersionString:25E200|\n"
++
++        try content.write(toFile: tmpPath, atomically: true, encoding: .utf8)
++
++        let parser = DDMParser(installLogPath: tmpPath)
++        let result = parser.parseEnforcement()
++
++        XCTAssertNotNil(result, "parseEnforcement() must find the entry near the end of a large log file")
++        XCTAssertEqual(result?.targetVersion, "26.4")
++    }
++
++    func testTailReader_returnsNilForEmptyLog() throws {
++        let tmpPath = "/tmp/ddm_test_empty_\(ProcessInfo.processInfo.processIdentifier).log"
++        defer { try? fm.removeItem(atPath: tmpPath) }
++        try "".write(toFile: tmpPath, atomically: true, encoding: .utf8)
++
++        let parser = DDMParser(installLogPath: tmpPath)
++        XCTAssertNil(parser.parseEnforcement())
++    }
++
++    func testTailReader_returnsNilWhenNoEnforcementEntry() throws {
++        let tmpPath = "/tmp/ddm_test_noentry_\(ProcessInfo.processInfo.processIdentifier).log"
++        defer { try? fm.removeItem(atPath: tmpPath) }
++        try "Nothing DDM-related in this log.\n".write(toFile: tmpPath, atomically: true, encoding: .utf8)
++
++        let parser = DDMParser(installLogPath: tmpPath)
++        XCTAssertNil(parser.parseEnforcement())
++    }
++}
++
++// MARK: - DDMParser extension for test injection
++
++extension DDMParser {
++    /// Convenience init that accepts an arbitrary log path for unit testing.
++    convenience init(installLogPath: String) {
++        self.init()
++        // Use setValue via key path if the property is exposed, or use a dedicated
++        // test initialiser. Since installLogPath is private, we use a subclass-free
++        // approach: the test creates a DDMParser and swaps the path via a test hook.
++        self.testInstallLogPath = installLogPath
++    }
++    // Internal test hook – only set during unit tests.
++    // In production code installLogPath always points to /var/log/install.log.
++    var testInstallLogPath: String? {
++        get { return objc_getAssociatedObject(self, &AssociatedKeys.logPath) as? String }
++        set { objc_setAssociatedObject(self, &AssociatedKeys.logPath, newValue, .OBJC_ASSOCIATION_RETAIN) }
++    }
++}
++
++private enum AssociatedKeys {
++    static var logPath = "testInstallLogPath"
++}

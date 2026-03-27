@@ -21,7 +21,7 @@ enum MeetingDetectionReason: String {
 
 // MARK: - Meeting Detector
 
-class MeetingDetector {
+final class MeetingDetector {
     private let configuration: Configuration
 
     init(configuration: Configuration) {

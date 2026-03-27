@@ -53,7 +53,7 @@ struct FleetSummary: Codable {
 
 // MARK: - Fleet Summary Generator
 
-class FleetSummaryGenerator {
+final class FleetSummaryGenerator {
     private let preferenceDomain: String
     private let configuration: Configuration?
 

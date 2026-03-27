@@ -123,7 +123,7 @@ struct HealthState: Codable {
 
 // MARK: - Health Reporter
 
-class HealthReporter {
+final class HealthReporter {
     private let preferenceDomain: String
     private let configuration: Configuration
 

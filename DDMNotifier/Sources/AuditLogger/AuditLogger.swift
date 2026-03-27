@@ -41,7 +41,7 @@ struct AuditEvent {
 
 // MARK: - Audit Logger
 
-class AuditLogger {
+final class AuditLogger {
     static let shared = AuditLogger()
 
     private var logPath: String = ""

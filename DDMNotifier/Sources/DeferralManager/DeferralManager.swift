@@ -20,7 +20,7 @@ struct DeferralState: Codable {
 
 // MARK: - Deferral Manager
 
-class DeferralManager {
+final class DeferralManager {
     private let preferenceDomain: String
     private let configuration: Configuration
     private var state: DeferralState

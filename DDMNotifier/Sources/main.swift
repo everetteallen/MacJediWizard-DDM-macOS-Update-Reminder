@@ -12,9 +12,9 @@ import Foundation
 import AVFoundation
 
 // MARK: - Version Info
-let appVersion = "1.5.0"
+let appVersion = "1.7.0"
 let appName = "DDMmacOSUpdateReminder"
-let schemaVersion = "1.5.0"  // Expected configuration schema version
+let schemaVersion = "1.7.0"  // Expected configuration schema version
 
 // MARK: - Main Entry Point
 
@@ -222,7 +222,7 @@ func printUsage() {
 
 // MARK: - Application Class
 
-class DDMUpdateReminderApp {
+final class DDMUpdateReminderApp {
     let preferenceDomain: String
     let setupMode: Bool
     let testMode: Bool
@@ -487,223 +487,23 @@ class DDMUpdateReminderApp {
     }
 
     // MARK: - Reminder Flow
-
+    // Issue #10: Full reminder logic extracted to ReminderOrchestrator.swift.
+    // This method is now a thin dispatcher — easy to read, each step testable.
     private func performReminder() -> Int32 {
-        Logger.shared.info("Running reminder flow")
-
         guard let config = configuration else {
             Logger.shared.error("Configuration not loaded")
             return 1
         }
 
-        // Check if test mode is enabled (command-line or config)
         let isTestMode = testMode || config.advancedSettings.testMode
 
-        // Parse DDM enforcement from install.log
-        let ddmParser = DDMParser()
-        var enforcement = ddmParser.parseEnforcement()
-
-        // In test mode, create fake enforcement if none exists
-        if enforcement == nil && isTestMode {
-            Logger.shared.info("Test mode: creating fake DDM enforcement")
-            let testDays = config.advancedSettings.testDaysRemaining
-            let fakeDeadline = Date().addingTimeInterval(TimeInterval(testDays * 86400))
-            enforcement = DDMEnforcement(
-                targetVersion: "15.2",
-                targetBuild: "24C101",
-                deadline: fakeDeadline,
-                deadlineFormatted: formatTestDeadline(fakeDeadline),
-                daysRemaining: testDays,
-                hoursRemaining: testDays * 24,
-                isUpgrade: false
-            )
-        }
-
-        guard let enforcement = enforcement else {
-            Logger.shared.info("No DDM enforcement found - system may be up to date or not in scope")
-            if !debugMode {
-                healthReporter?.updateHealthState(status: .success, userAction: "No enforcement")
-            }
-            return 0
-        }
-
-        Logger.shared.ddmParsing("DDM enforcement found: \(enforcement.targetVersion) by \(enforcement.deadline)")
-
-        // Log enforcement detection to audit log and webhooks
-        AuditLogger.shared.logEnforcementDetected(
-            version: enforcement.targetVersion,
-            deadline: enforcement.deadline,
-            daysRemaining: enforcement.daysRemaining
-        )
-        WebhookManager.shared.sendEnforcementDetected(
-            version: enforcement.targetVersion,
-            deadline: enforcement.deadline,
-            daysRemaining: enforcement.daysRemaining
-        )
-
-        // Check if update is required
-        let installedVersion = getInstalledMacOSVersion()
-        guard enforcement.isUpdateRequired(currentVersion: installedVersion) || isTestMode else {
-            Logger.shared.info("System is up to date (\(installedVersion) >= \(enforcement.targetVersion))")
-            if !debugMode {
-                healthReporter?.updateHealthState(status: .success, userAction: "Up to date")
-            }
-            return 0
-        }
-
-        // Use testDaysRemaining if in config test mode, otherwise actual days
-        let daysRemaining = config.advancedSettings.testMode
-            ? config.advancedSettings.testDaysRemaining
-            : enforcement.daysRemaining
-
-        // Check if within reminder window (or test mode)
-        if !isTestMode && daysRemaining > config.behaviorSettings.daysBeforeDeadlineDisplayReminder {
-            Logger.shared.info("Outside reminder window (\(daysRemaining) days > \(config.behaviorSettings.daysBeforeDeadlineDisplayReminder))")
-            healthReporter?.updateHealthState(status: .success, userAction: "Outside window")
-            return 0
-        }
-
-        if config.advancedSettings.testMode {
-            Logger.shared.info("Config test mode enabled - using testDaysRemaining: \(daysRemaining)")
-        }
-
-        // Check deferral state
-        let deferralManager = DeferralManager(
+        return ReminderOrchestrator(
             preferenceDomain: preferenceDomain,
-            configuration: config
-        )
-
-        // Check if deadline changed and reset deferrals if configured
-        deferralManager.checkDeadlineChanged(currentDeadline: enforcement.deadline)
-
-        // Check for active snooze
-        if deferralManager.isSnoozeActive() {
-            Logger.shared.info("Snooze is active - skipping reminder")
-            healthReporter?.updateHealthState(status: .success, userAction: "Snoozed")
-            return 0
-        }
-
-        // Check meeting/focus state (camera, Focus Mode, display assertions) - skip in debug/test mode
-        if debugMode || testMode {
-            if debugMode {
-                Logger.shared.info("Debug mode: skipping meeting/focus checks")
-            } else {
-                Logger.shared.info("Test mode: skipping meeting/focus checks")
-            }
-        } else {
-            let hoursUntilDeadline = enforcement.hoursRemaining
-            if hoursUntilDeadline > config.behaviorSettings.ignoreAssertionsWithinHours {
-                // Use new MeetingDetector with camera and Focus Mode support
-                let meetingDetector = MeetingDetector(configuration: config)
-                let meetingWaitResult = meetingDetector.waitForMeetingToEnd()
-                if !meetingWaitResult {
-                    // User still in meeting/focus state after max wait time
-                    Logger.shared.info("User still in meeting/focus state after maximum wait - exiting")
-                    healthReporter?.updateHealthState(status: .success, userAction: "Meeting/Focus timeout - will retry later")
-                    return 0
-                }
-            } else {
-                Logger.shared.info("Within \(config.behaviorSettings.ignoreAssertionsWithinHours) hours of deadline - ignoring meeting/focus state")
-            }
-
-            // Apply random delay (if at scheduled time)
-            applyRandomDelay(config: config)
-        }
-
-        // Show dialog
-        let dialogController = DialogController(
-            configuration: config,
-            enforcement: enforcement,
-            deferralManager: deferralManager
-        )
-
-        let result = dialogController.showReminder()
-
-        // Handle result
-        switch result {
-        case .openSoftwareUpdate:
-            Logger.shared.userAction("User clicked: Open Software Update")
-            openSoftwareUpdate()
-            healthReporter?.updateHealthState(
-                status: .success,
-                enforcement: enforcement,
-                deferralManager: deferralManager,
-                userAction: "Opened Software Update"
-            )
-            AuditLogger.shared.logUserOpenedUpdate()
-            WebhookManager.shared.sendUserOpenedUpdate()
-
-        case .deferred:
-            Logger.shared.userAction("User clicked: Remind Me Later")
-            deferralManager.recordDeferral()
-            let remaining = deferralManager.deferralsRemaining(forDaysRemaining: daysRemaining)
-            healthReporter?.updateHealthState(
-                status: .success,
-                enforcement: enforcement,
-                deferralManager: deferralManager,
-                userAction: "Deferred"
-            )
-            AuditLogger.shared.logUserDeferred(deferralsRemaining: remaining)
-            WebhookManager.shared.sendUserDeferred(deferralsRemaining: remaining)
-
-        case .snoozed:
-            Logger.shared.userAction("User selected: Snooze")
-            deferralManager.recordSnooze()
-            healthReporter?.updateHealthState(
-                status: .success,
-                enforcement: enforcement,
-                deferralManager: deferralManager,
-                userAction: "Snoozed"
-            )
-            AuditLogger.shared.logUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
-            WebhookManager.shared.sendUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
-
-        case .info:
-            Logger.shared.userAction("User clicked: Info/Help")
-            healthReporter?.updateHealthState(
-                status: .success,
-                enforcement: enforcement,
-                deferralManager: deferralManager,
-                userAction: "Viewed help"
-            )
-
-        case .timeout:
-            // Timeout acts as snooze when snooze is enabled
-            if config.deferralSettings.snoozeEnabled {
-                Logger.shared.userAction("Dialog timed out - treating as snooze")
-                deferralManager.recordSnooze()
-                healthReporter?.updateHealthState(
-                    status: .success,
-                    enforcement: enforcement,
-                    deferralManager: deferralManager,
-                    userAction: "Snoozed (timeout)"
-                )
-                AuditLogger.shared.logUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
-                WebhookManager.shared.sendUserSnoozed(snoozeMinutes: config.deferralSettings.snoozeMinutes)
-            } else {
-                Logger.shared.userAction("Dialog timed out")
-                healthReporter?.updateHealthState(
-                    status: .success,
-                    enforcement: enforcement,
-                    deferralManager: deferralManager,
-                    userAction: "Timeout"
-                )
-            }
-
-        case .error(let message):
-            Logger.shared.error("Dialog error: \(message)")
-            healthReporter?.updateHealthState(
-                status: .dialogError,
-                enforcement: enforcement,
-                deferralManager: deferralManager,
-                error: message
-            )
-            AuditLogger.shared.logError(code: 500, message: message)
-            WebhookManager.shared.sendError(code: 500, message: message)
-            return 1
-        }
-
-        return 0
+            config:           config,
+            isTestMode:       isTestMode,
+            isDebugMode:      debugMode,
+            healthReporter:   healthReporter
+        ).run()
     }
 
     // MARK: - Helper Functions
@@ -735,65 +535,21 @@ class DDMUpdateReminderApp {
         }
     }
 
+    // BSI FIX (v1.6.0): Delegate to DDMParser which reads both
+    // -productVersion AND -productVersionExtra so that Background Security
+    // Improvement suffixes like "(a)" are included in the returned string.
+    // This ensures enforcement.isUpdateRequired() receives the full version
+    // "26.3.1 (a)" rather than just "26.3.1", preventing the false
+    // "update needed" notification on BSI-patched devices.
     private func getInstalledMacOSVersion() -> String {
-        let pipe = Pipe()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sw_vers")
-        process.arguments = ["-productVersion"]
-        process.standardOutput = pipe
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        } catch {
-            Logger.shared.verbose("Failed to get macOS version: \(error.localizedDescription)")
-            return ""
-        }
+        DDMParser().getInstalledMacOSVersion()
     }
 
     // Note: hasActiveDisplayAssertions() and waitForMeetingToEnd() moved to MeetingDetector.swift
     // MeetingDetector now handles camera detection, Focus Mode, and display assertions
 
-    private func applyRandomDelay(config: Configuration) {
-        let calendar = Calendar.current
-        let now = Date()
-        let hour = calendar.component(.hour, from: now)
-        let minute = calendar.component(.minute, from: now)
-        let currentMinutes = hour * 60 + minute
-
-        // Check if we're within 5 minutes of a scheduled time
-        for time in config.scheduleSettings.launchDaemonTimes {
-            let scheduledMinutes = time.hour * 60 + time.minute
-            if abs(currentMinutes - scheduledMinutes) <= 5 {
-                let maxDelay = config.behaviorSettings.randomDelayMaxSeconds
-                let delay = Int.random(in: 0...maxDelay)
-                Logger.shared.info("Applying random delay: \(delay) seconds (near scheduled time \(time.hour):\(String(format: "%02d", time.minute)))")
-                sleep(UInt32(delay))
-                return
-            }
-        }
-
-        // Login delay (when not at a scheduled time)
-        let loginDelay = config.scheduleSettings.loginDelaySeconds
-        if loginDelay > 0 {
-            Logger.shared.info("Applying login delay: \(loginDelay) seconds")
-            sleep(UInt32(loginDelay))
-        }
-    }
-
-    private func openSoftwareUpdate() {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["x-apple.systempreferences:com.apple.preferences.softwareupdate"]
-
-        do {
-            try process.run()
-        } catch {
-            Logger.shared.error("Failed to open Software Update: \(error.localizedDescription)")
-        }
-    }
+    // Note: applyRandomDelay(), openSoftwareUpdate(), and getInstalledMacOSVersion()
+    // have moved to ReminderOrchestrator.swift (Issue #10).
 }
 
 // Run main

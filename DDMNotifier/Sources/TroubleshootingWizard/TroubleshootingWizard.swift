@@ -42,7 +42,7 @@ struct DiagnosticResult {
 
 // MARK: - Troubleshooting Wizard
 
-class TroubleshootingWizard {
+final class TroubleshootingWizard {
     private let domain: String
     private let configuration: Configuration?
     private var results: [DiagnosticResult] = []

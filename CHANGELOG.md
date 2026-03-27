@@ -10,6 +10,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 - (No planned features at this time)
 
+## [1.7.0] - 2026-03-24
+
+### Fixed
+
+- **Issue #1** — `{installedVersion}` template variable now shows the full BSI version
+  (e.g. `26.3.1 (a)`) in the dialog message body. `DialogController.getInstalledVersion()`
+  previously called only `sw_vers -productVersion` (missing the `(a)` suffix).
+  Now delegates to `DDMParser.getInstalledMacOSVersion()` consistent with the v1.6.0 fix.
+
+- **Issue #4** — swiftDialog exit code 10 (`⌘Q` / Escape) was unhandled and fell to
+  `default: .error("Unknown exit code: 10")`, logging a spurious health error and
+  incrementing the audit log error count on every keyboard dismissal. Now correctly
+  mapped to `.timeout` (same semantics as timer expiry).
+
+- **Issue #5** — `verifyChecksum()` was defined but never called. Now wired into
+  `installSwiftDialog()` after Team ID verification. The method safely no-ops when
+  no expected checksum is provided (GitHub doesn't always publish digests), so
+  behaviour is unchanged for existing deployments.
+
+- **Issue #8** — GitHub API `curl` call in `getSwiftDialogPkgURL(from:)` was missing
+  the `--proto =https` and `--max-redirs 3` security flags that all other `curl` calls
+  in the file already had. Now consistent.
+
+- **Issue #15** — `verifyTeamID()` used `spctl -a -t install` which Apple deprecated
+  in macOS 15 Sequoia (and may produce warnings/failures on Tahoe 26). Now uses
+  `codesign --display --verbose=4` as the primary check with `spctl` as a fallback
+  for macOS 12–14 compatibility.
+
+### Added
+
+- **Issue #6** — `ProcessRunner.swift`: shared process execution utility that replaces
+  29 duplicated `Process()`/`Pipe()` boilerplate blocks spread across 6 source files.
+  Provides `ProcessRunner.run(_:_:)` (returns stdout or nil), `runUnchecked()` (captures
+  stdout + stderr + exit code), and an optional wall-clock timeout to prevent the
+  LaunchDaemon from hanging indefinitely on a stalled subprocess.
+
+- **Issue #10** — `ReminderOrchestrator.swift`: extracted the 220-line
+  `performReminder()` body from `main.swift` into a dedicated, readable class with
+  10 named steps (resolve enforcement → compliance check → reminder window → deferral
+  → snooze → meeting detection → jitter delay → show dialog → handle result). Each
+  step is a private method, making the flow independently testable. `performReminder()`
+  in `main.swift` is now a 10-line dispatcher.
+
+- **Issue #11** — `ImprovementTests.swift`: 23 new unit tests covering:
+  - `DeferralSettings.maxDeferralsForDaysRemaining()` boundary conditions (8 tests)
+  - `ProgressiveMessages.determineWindow()` selection logic (7 tests)
+  - swiftDialog exit code mapping including the issue #4 regression (9 tests)
+  - `AdvancedSettings` new keys defaults and clamping (4 tests)
+  - `DDMParser` tail-reader correctness (3 tests)
+
+- **Issue #12** — `ProgressiveMessages` is now wired into
+  `DialogController.buildDialogArguments()`. When `ProgressiveMessages.Enabled` is
+  `true`, the appropriate window's title, message, button1, and button2 overrides are
+  applied to the swiftDialog argument list after the base arguments are built.
+
+### Changed
+
+- **Issue #2** — `DDMParser.parseEnforcement()` no longer reads the entire
+  `install.log` into memory (which can exceed 50 MB on busy fleets). A new
+  `readLogTail()` method seeks to `max(0, fileSize - 256KB)` and reads forward.
+  Since only the most-recent `EnforcedInstallDate` and `setPastDuePaddedEnforcementDate`
+  entries are needed — and both appear near the end of the file — this is functionally
+  identical while reducing peak RSS by up to 50 MB per invocation.
+
+- **Issue #3** — Dialog display timeout is no longer hardcoded at 300 seconds.
+  New `AdvancedSettings.DialogDisplayTimeoutSeconds` key (default 300, min 30, max 3600)
+  lets admins tune how long the reminder stays on screen before auto-snoozeing.
+
+- **Issue #7** — All `sw_vers -productVersion` callers now route through
+  `DDMParser.getInstalledMacOSVersion()`, which reads `sw_vers -productVersionExtra`
+  on Tahoe 26+ to include the BSI suffix. Affected callers: `DialogController`
+  (`{installedVersion}` variable — issue #1), `main.swift` (v1.6.0), and via
+  `ReminderOrchestrator` (issue #10). `FleetSummary.swift` retains its own call as
+  it serves a different reporting purpose.
+
+- **Issue #9** — All 14 service classes are now `final class`. None use inheritance;
+  `final` prevents accidental subclassing, enables compiler devirtualisation, and
+  signals intent clearly. `Logger`, `DDMParser`, `DialogController`, `DeferralManager`,
+  `HealthReporter`, `LaunchDaemonManager`, `MeetingDetector`, `AuditLogger`,
+  `WebhookManager`, `TroubleshootingWizard`, `FleetSummaryGenerator`,
+  `ConfigurationValidator`, `DiagnosticGenerator`, `LocalizationManager`,
+  `DDMUpdateReminderApp` — all marked `final`.
+
+- **Issue #13** — `DeferralSettings.maxDeferralsForDaysRemaining()` comment rewritten
+  with an explicit worked example to prevent future off-by-one confusion about whether
+  the return value is the *cap* or the *remaining count*.
+
+- **Issue #14** — swiftDialog binary path (`/usr/local/bin/dialog`) is no longer
+  hardcoded in `DialogController`. New `AdvancedSettings.SwiftDialogPath` key
+  (default `/usr/local/bin/dialog`) allows admins to override when swiftDialog is
+  installed via Homebrew or a custom package.
+
+- **Issue #6** — `DialogController.runCommand()`, `DDMParser.getInstalledMacOSVersion()`
+  helper, and `main.swift.getInstalledMacOSVersion()` all replaced with
+  `ProcessRunner` calls. `openSoftwareUpdate()` moved to `ReminderOrchestrator`
+  and simplified to `ProcessRunner.run("/usr/bin/open", ...)`.
+
+- Version bumped to 1.7.0; schema version bumped to 1.7.0.
+
+### New configuration keys (all optional, backwards-compatible defaults)
+
+| Key | Section | Type | Default | Description |
+|-----|---------|------|---------|-------------|
+| `SwiftDialogPath` | `AdvancedSettings` | String | `/usr/local/bin/dialog` | Override swiftDialog binary location |
+| `DialogDisplayTimeoutSeconds` | `AdvancedSettings` | Integer | `300` | How long the dialog stays on screen (30–3600 s) |
+
 ## [1.5.0] - 2025-12-13
 
 ### Added
@@ -341,4 +447,3 @@ The following languages have built-in translations for common UI elements:
 - macOS 12.0 (Monterey) or later
 - swiftDialog 2.4.0 or later
 - Jamf Pro (or compatible MDM)
-

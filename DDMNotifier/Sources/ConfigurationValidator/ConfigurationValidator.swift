@@ -50,7 +50,7 @@ struct ValidationSummary {
 
 // MARK: - Configuration Validator
 
-class ConfigurationValidator {
+final class ConfigurationValidator {
     private let preferenceDomain: String
     private var results: [ValidationResult] = []
     private var verbose: Bool = false

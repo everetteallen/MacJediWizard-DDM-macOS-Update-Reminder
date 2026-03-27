@@ -175,7 +175,7 @@ struct WebhookPayload: Codable {
 
 // MARK: - Webhook Manager
 
-class WebhookManager {
+final class WebhookManager {
     static let shared = WebhookManager()
 
     private var configuration: WebhookConfiguration?

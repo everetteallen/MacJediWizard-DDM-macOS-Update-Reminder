@@ -26,7 +26,7 @@ enum LogCategory: String {
 
 // MARK: - Logger
 
-class Logger {
+final class Logger {
     static let shared = Logger()
 
     private var subsystem: String = "com.macjediwizard.ddmmacosupdatereminder"

@@ -11,7 +11,7 @@ import Foundation
 
 // MARK: - Diagnostic Generator
 
-class DiagnosticGenerator {
+final class DiagnosticGenerator {
     private let preferenceDomain: String
     private let outputDirectory: URL
     private let bundleName: String

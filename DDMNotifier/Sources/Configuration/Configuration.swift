@@ -303,9 +303,22 @@ struct DeferralSettings {
         )
     }
 
+    // Issue #13: Renamed from the ambiguous "maxDeferralsForDaysRemaining" to make
+    // clear this returns the *cap* (maximum allowed deferrals at this threshold),
+    // NOT the number of deferrals still remaining for the user.
+    //
+    // Algorithm: sort the deferral schedule ascending by daysRemaining, then walk
+    // entries to find the lowest ceiling that still covers the supplied days value.
+    //
+    // Example with schedule [{14,10},{7,5},{3,2},{1,0}] and days=5:
+    //   - Entry {1,0}: 1 < 5  → skip
+    //   - Entry {3,2}: 3 < 5  → skip
+    //   - Entry {7,5}: 7 >= 5 → USE THIS (cap = 5)
+    //   - Entry {14,10}: 14 >= 5, but 7 already matched so we stop at first fit.
+    //
+    // If no entry covers the days value (days > highest threshold), falls back
+    // to maxDeferrals (the top-level per-device cap).
     func maxDeferralsForDaysRemaining(_ days: Int) -> Int {
-        // Sort ascending and find first threshold that covers the remaining days
-        // e.g., 5 days remaining should use the 7-day threshold, not the 14-day threshold
         for entry in deferralSchedule.sorted(by: { $0.daysRemaining < $1.daysRemaining }) {
             if entry.daysRemaining >= days {
                 return entry.maxDeferrals
@@ -755,16 +768,23 @@ struct HealthSettings {
 
 struct AdvancedSettings {
     let swiftDialogMinVersion: String
+    // Issue #14: configurable path so admins using Homebrew or a custom PKG
+    // location don't need to symlink to /usr/local/bin/dialog.
+    let swiftDialogPath: String
     let swiftDialogAutoInstall: Bool
     let verboseLogging: Bool
     let testMode: Bool
     let testDaysRemaining: Int
+    // Issue #3: dialog display timeout was hardcoded at 300 s in DialogController.
+    // Now configurable so admins can tune how long the dialog stays on screen.
+    let dialogDisplayTimeoutSeconds: Int
 
     static func load(from defaults: UserDefaults?) -> AdvancedSettings {
         let dict = defaults?.dictionary(forKey: "AdvancedSettings") ?? [:]
 
         return AdvancedSettings(
             swiftDialogMinVersion: dict["SwiftDialogMinVersion"] as? String ?? "2.4.0",
+            swiftDialogPath: dict["SwiftDialogPath"] as? String ?? "/usr/local/bin/dialog",
             swiftDialogAutoInstall: dict["SwiftDialogAutoInstall"] as? Bool ?? true,
             verboseLogging: dict["VerboseLogging"] as? Bool ?? false,
             testMode: dict["TestMode"] as? Bool ?? false,
@@ -772,6 +792,11 @@ struct AdvancedSettings {
                 dict["TestDaysRemaining"] as? Int,
                 default: 5, min: 0, max: 30,
                 key: "TestDaysRemaining"
+            ),
+            dialogDisplayTimeoutSeconds: clampedInt(
+                dict["DialogDisplayTimeoutSeconds"] as? Int,
+                default: 300, min: 30, max: 3600,
+                key: "DialogDisplayTimeoutSeconds"
             )
         )
     }

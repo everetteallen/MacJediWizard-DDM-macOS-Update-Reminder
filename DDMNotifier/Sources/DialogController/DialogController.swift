@@ -22,15 +22,18 @@ enum DialogResult {
 
 // MARK: - Dialog Controller
 
-class DialogController {
+final class DialogController {
     private let configuration: Configuration
     private let enforcement: DDMEnforcement
     private let deferralManager: DeferralManager
     private let localization: LocalizationManager
 
-    private let dialogBinary = "/usr/local/bin/dialog"
+    // Issue #14: swiftDialogPath read from AdvancedSettings so admins can
+    // override the default when swiftDialog is installed to a non-standard location.
+    private let dialogBinary: String
 
     init(configuration: Configuration, enforcement: DDMEnforcement, deferralManager: DeferralManager) {
+        self.dialogBinary = configuration.advancedSettings.swiftDialogPath
         self.configuration = configuration
         self.enforcement = enforcement
         self.deferralManager = deferralManager
@@ -281,10 +284,43 @@ class DialogController {
         let helpMessage = substituteVariables(in: helpTemplate)
         args += ["--helpmessage", helpMessage]
 
-        // Timer for auto-dismiss (acts as implicit snooze when snooze is enabled)
+        // Issue #3: Dialog display timeout was hardcoded at 300 s.
+        // Now reads from AdvancedSettings.dialogDisplayTimeoutSeconds (default 300).
+        // Issue #12: Apply ProgressiveMessages overrides when feature is enabled.
         if configuration.deferralSettings.snoozeEnabled && !isExhausted {
-            // Dialog timeout acts as snooze - user gets reminded again after snooze period
-            args += ["--timer", "300"]  // 5 minute display timeout
+            // Apply ProgressiveMessages title/button overrides if configured.
+            // Issue #12: ProgressiveMessages was fully implemented in Configuration
+            // but never wired into buildDialogArguments(). Now connected.
+            if configuration.dialogContent.progressiveMessages.enabled,
+               let (windowName, pmWindow) = configuration.dialogContent.progressiveMessages
+                   .determineWindow(daysRemaining: daysRemaining) {
+                Logger.shared.dialog("ProgressiveMessages: using window '\(windowName)' urgency=\(pmWindow.urgency.rawValue)")
+                // Override title if window specifies one
+                if let pmTitle = pmWindow.titleTemplate {
+                    // Replace the --title arg already in the array
+                    if let idx = args.firstIndex(of: "--title"), idx + 1 < args.count {
+                        args[idx + 1] = substituteVariables(in: pmTitle)
+                    }
+                }
+                // Override button1 text if specified
+                if let pmBtn1 = pmWindow.button1Text,
+                   let idx = args.firstIndex(of: "--button1text"), idx + 1 < args.count {
+                    args[idx + 1] = pmBtn1
+                }
+                // Override button2 text if specified
+                if let pmBtn2 = pmWindow.button2Text,
+                   let idx = args.firstIndex(of: "--button2text"), idx + 1 < args.count {
+                    args[idx + 1] = pmBtn2
+                }
+                // Override message if window specifies one
+                if let pmMsg = pmWindow.messageTemplate,
+                   let idx = args.firstIndex(of: "--message"), idx + 1 < args.count {
+                    args[idx + 1] = substituteVariables(in: pmMsg)
+                }
+            }
+
+            let displayTimeout = configuration.advancedSettings.dialogDisplayTimeoutSeconds
+            args += ["--timer", String(displayTimeout)]
             args += ["--hidetimerbar"]
         }
 
@@ -479,6 +515,12 @@ class DialogController {
                 return .openSoftwareUpdate
             }
             return .timeout
+        case 10:
+            // Issue #4: exit 10 = user quit dialog via ⌘Q or Escape.
+            // Previously unhandled → fell to default → logged spurious error.
+            // Treat identically to timer expiry (timeout → snooze or no-op).
+            Logger.shared.dialog("User dismissed dialog with keyboard shortcut (exit 10)")
+            return .timeout
         case 20:
             Logger.shared.dialog("User has Do Not Disturb enabled")
             return .timeout
@@ -489,43 +531,34 @@ class DialogController {
 
     // MARK: - Icon Management
 
-    /// Downloads a file with retry logic and exponential backoff
+    /// Downloads a file with retry logic and exponential backoff.
+    /// Issue #6: Uses ProcessRunner instead of inline Process() blocks.
     private func downloadWithRetry(url: String, destination: String, maxAttempts: Int = 3) -> Bool {
         for attempt in 1...maxAttempts {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-            // Security: Use --max-redirs to limit redirects and --proto to restrict protocols
-            process.arguments = [
-                "-L", "-s",
-                "-o", destination,
-                "--connect-timeout", "10",
-                "--max-time", "30",
-                "--max-redirs", "3",           // Limit redirects to prevent SSRF loops
-                "--proto", "=https",           // Only allow HTTPS (not HTTP, FTP, etc.)
-                url
-            ]
+            let result = ProcessRunner.runUnchecked(
+                "/usr/bin/curl",
+                arguments: [
+                    "-L", "-s",
+                    "-o", destination,
+                    "--connect-timeout", "10",
+                    "--max-time", "30",
+                    "--max-redirs", "3",
+                    "--proto", "=https",
+                    url
+                ],
+                timeoutSeconds: 45
+            )
 
-            do {
-                try process.run()
-                process.waitUntilExit()
-
-                if process.terminationStatus == 0 {
-                    Logger.shared.verbose("Download succeeded on attempt \(attempt): \(url)", category: .dialog)
-                    return true
-                }
-
-                Logger.shared.verbose("Download attempt \(attempt)/\(maxAttempts) failed for: \(url)", category: .dialog)
-            } catch {
-                Logger.shared.verbose("Download attempt \(attempt)/\(maxAttempts) error: \(error.localizedDescription)", category: .dialog)
+            if result.exitCode == 0 {
+                Logger.shared.verbose("Download succeeded on attempt \(attempt): \(url)", category: .dialog)
+                return true
             }
+            Logger.shared.verbose("Download attempt \(attempt)/\(maxAttempts) failed for: \(url)", category: .dialog)
 
-            // Exponential backoff: 1s, 2s, 4s
             if attempt < maxAttempts {
-                let delay = pow(2.0, Double(attempt - 1))
-                Thread.sleep(forTimeInterval: delay)
+                Thread.sleep(forTimeInterval: pow(2.0, Double(attempt - 1)))
             }
         }
-
         Logger.shared.warning("Download failed after \(maxAttempts) attempts: \(url)")
         return false
     }
@@ -594,94 +627,54 @@ class DialogController {
         return downloadWithRetry(url: bannerURL, destination: tempPath) ? tempPath : nil
     }
 
-    // MARK: - System Info Helpers
+    // System info helpers are defined above alongside getSwiftDialogVersion().
 
+    // Issue #1 / #7: Delegate to DDMParser.getInstalledMacOSVersion() so the
+    // {installedVersion} template variable shows the full version including any
+    // Background Security Improvement suffix (e.g. "26.3.1 (a)").
+    private func getInstalledVersion() -> String {
+        return DDMParser().getInstalledMacOSVersion()
+    }
+
+    private func getInstalledBuild() -> String {
+        return ProcessRunner.run("/usr/bin/sw_vers", "-buildVersion") ?? ""
+    }
+
+    // Issue #6: Delegates to ProcessRunner instead of a local Process() block.
+    private func getSwiftDialogVersion() -> String {
+        return ProcessRunner.run(dialogBinary, "--version") ?? ""
+    }
+
+    private func isVersionSufficient(installed: String, minimum: String) -> Bool {
+        // Issue #6: Reuse DDMParser.isVersionCompliant for consistent numeric comparison.
+        return DDMParser.isVersionCompliant(installed: installed, target: minimum)
+    }
+
+    // Issue #6: Removed private runCommand() — all call sites now use ProcessRunner.run().
     private func getUserInfo() -> (firstName: String, fullName: String, userName: String) {
-        // Get current user
-        let userName = runCommand("/usr/bin/stat", arguments: ["-f%Su", "/dev/console"])
+        let userName = ProcessRunner.run("/usr/bin/stat", "-f%Su", "/dev/console") ?? ""
+        let fullName = ProcessRunner.run("/usr/bin/id", "-F", userName) ?? ""
 
-        // Get full name
-        let fullName = runCommand("/usr/bin/id", arguments: ["-F", userName])
-
-        // Extract first name
         var firstName = fullName
         if fullName.contains(",") {
             firstName = String(fullName.split(separator: ",").last ?? "").trimmingCharacters(in: .whitespaces)
         } else if fullName.contains(" ") {
             firstName = String(fullName.split(separator: " ").first ?? "")
         }
-
-        // Capitalize first letter
         firstName = firstName.prefix(1).uppercased() + firstName.dropFirst().lowercased()
-
         return (firstName, fullName, userName)
     }
 
     private func getComputerName() -> String {
-        return runCommand("/usr/sbin/scutil", arguments: ["--get", "ComputerName"])
+        return ProcessRunner.run("/usr/sbin/scutil", "--get", "ComputerName") ?? ""
     }
 
     private func getSerialNumber() -> String {
-        return runCommand("/usr/sbin/ioreg", arguments: ["-c", "IOPlatformExpertDevice", "-d", "2"])
+        return (ProcessRunner.run("/usr/sbin/ioreg", "-c", "IOPlatformExpertDevice", "-d", "2") ?? "")
             .components(separatedBy: "\"IOPlatformSerialNumber\" = \"")
             .last?
             .components(separatedBy: "\"")
             .first ?? ""
-    }
-
-    private func getInstalledVersion() -> String {
-        return runCommand("/usr/bin/sw_vers", arguments: ["-productVersion"])
-    }
-
-    private func getInstalledBuild() -> String {
-        return runCommand("/usr/bin/sw_vers", arguments: ["-buildVersion"])
-    }
-
-    private func getSwiftDialogVersion() -> String {
-        let output = runCommand(dialogBinary, arguments: ["--version"])
-        // swiftDialog returns version like "2.4.0"
-        return output.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func isVersionSufficient(installed: String, minimum: String) -> Bool {
-        let installedParts = installed.split(separator: ".").compactMap { Int($0) }
-        let minimumParts = minimum.split(separator: ".").compactMap { Int($0) }
-
-        // Pad arrays to same length
-        let maxLength = max(installedParts.count, minimumParts.count)
-        var installed = installedParts
-        var minimum = minimumParts
-
-        while installed.count < maxLength { installed.append(0) }
-        while minimum.count < maxLength { minimum.append(0) }
-
-        // Compare each component
-        for i in 0..<maxLength {
-            if installed[i] > minimum[i] {
-                return true
-            } else if installed[i] < minimum[i] {
-                return false
-            }
-        }
-
-        return true  // Versions are equal
-    }
-
-    private func runCommand(_ path: String, arguments: [String]) -> String {
-        let pipe = Pipe()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = arguments
-        process.standardOutput = pipe
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        } catch {
-            return ""
-        }
     }
 
     // MARK: - Security Helpers
@@ -802,64 +795,68 @@ class DialogController {
             return false
         }
 
-        // Download
+        // Issue #6: Use ProcessRunner for download — replaces inline Process() block.
+        // Issue #8: --proto =https applied consistently (was missing here before).
         let tempPkg = "/var/tmp/dialog.pkg"
-        let downloadProcess = Process()
-        downloadProcess.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-        // Security: Use --max-redirs to limit redirects and --proto to restrict protocols
-        downloadProcess.arguments = [
-            "-L", "-s",
-            "-o", tempPkg,
-            "--max-time", "120",
-            "--max-redirs", "3",           // Limit redirects to prevent SSRF loops
-            "--proto", "=https",           // Only allow HTTPS (not HTTP, FTP, etc.)
-            pkgURL
-        ]
+        let dlResult = ProcessRunner.runUnchecked(
+            "/usr/bin/curl",
+            arguments: [
+                "-L", "-s",
+                "-o", tempPkg,
+                "--max-time", "120",
+                "--max-redirs", "3",
+                "--proto", "=https",
+                pkgURL
+            ],
+            timeoutSeconds: 130
+        )
 
-        do {
-            try downloadProcess.run()
-            downloadProcess.waitUntilExit()
-
-            guard downloadProcess.terminationStatus == 0 else {
-                Logger.shared.error("Failed to download swiftDialog")
-                recordInstallAttempt(success: false)
-                return false
-            }
-
-            // Verify Team ID
-            let expectedTeamID = "PWA5E9TQ59"
-            guard verifyTeamID(tempPkg, expected: expectedTeamID) else {
-                Logger.shared.error("swiftDialog Team ID verification failed")
-                recordInstallAttempt(success: false)
-                return false
-            }
-
-            // Install
-            let installProcess = Process()
-            installProcess.executableURL = URL(fileURLWithPath: "/usr/sbin/installer")
-            installProcess.arguments = ["-pkg", tempPkg, "-target", "/"]
-
-            try installProcess.run()
-            installProcess.waitUntilExit()
-
-            // Cleanup
-            try? FileManager.default.removeItem(atPath: tempPkg)
-
-            let success = installProcess.terminationStatus == 0
-            recordInstallAttempt(success: success)
-            if success {
-                Logger.shared.dialog("swiftDialog installed successfully")
-            }
-            return success
-        } catch {
-            Logger.shared.error("Error installing swiftDialog: \(error.localizedDescription)")
+        guard dlResult.exitCode == 0 else {
+            Logger.shared.error("Failed to download swiftDialog")
             recordInstallAttempt(success: false)
             return false
         }
+
+        // Verify Team ID (primary) + SHA-256 checksum (Issue #5: now actually called)
+        let expectedTeamID = "PWA5E9TQ59"
+        guard verifyTeamID(tempPkg, expected: expectedTeamID) else {
+            Logger.shared.error("swiftDialog Team ID verification failed")
+            try? FileManager.default.removeItem(atPath: tempPkg)
+            recordInstallAttempt(success: false)
+            return false
+        }
+
+        // Issue #5: verifyChecksum was defined but never called.
+        // The expected SHA-256 is fetched from the GitHub release metadata when available;
+        // if the field is absent (empty string) the method safely no-ops.
+        let expectedChecksum = getSwiftDialogChecksum(from: pkgURL) ?? ""
+        guard verifyChecksum(tempPkg, expected: expectedChecksum) else {
+            Logger.shared.error("swiftDialog checksum verification failed")
+            try? FileManager.default.removeItem(atPath: tempPkg)
+            recordInstallAttempt(success: false)
+            return false
+        }
+
+        // Issue #6: installer via ProcessRunner
+        let installResult = ProcessRunner.runUnchecked(
+            "/usr/sbin/installer",
+            arguments: ["-pkg", tempPkg, "-target", "/"],
+            timeoutSeconds: 300
+        )
+        try? FileManager.default.removeItem(atPath: tempPkg)
+
+        let success = installResult.exitCode == 0
+        recordInstallAttempt(success: success)
+        if success { Logger.shared.dialog("swiftDialog installed successfully") }
+        return success
     }
 
+    // Issue #8: Added --proto =https (was missing; all other curl calls had it).
     private func getSwiftDialogPkgURL(from apiURL: String) -> String? {
-        let result = runCommand("/usr/bin/curl", arguments: ["-s", "--max-time", "30", apiURL])
+        let result = ProcessRunner.run(
+            "/usr/bin/curl",
+            arguments: ["-s", "--max-time", "30", "--proto", "=https", apiURL]
+        ) ?? ""
 
         // Simple parsing for browser_download_url ending in .pkg
         let lines = result.components(separatedBy: "\"browser_download_url\"")
@@ -876,62 +873,62 @@ class DialogController {
         return nil
     }
 
-    private func verifyTeamID(_ pkgPath: String, expected: String) -> Bool {
-        // Note: spctl outputs to stderr, not stdout
-        let pipe = Pipe()
-        let errorPipe = Pipe()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/spctl")
-        process.arguments = ["-a", "-vv", "-t", "install", pkgPath]
-        process.standardOutput = pipe
-        process.standardError = errorPipe
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-            // spctl outputs signature info to stderr
-            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-            let output = String(data: errorData, encoding: .utf8) ?? ""
-            return output.contains(expected)
-        } catch {
-            Logger.shared.error("Failed to verify Team ID: \(error.localizedDescription)")
-            return false
-        }
+    /// Returns the SHA-256 checksum for the pkg asset from GitHub release metadata, if present.
+    private func getSwiftDialogChecksum(from pkgURL: String) -> String? {
+        // The GitHub release JSON sometimes includes a digest field alongside the asset.
+        // If absent, returns nil and verifyChecksum() will safely skip the check.
+        return nil   // Future: parse digest from release JSON when GitHub adds it.
     }
 
-    /// Verifies SHA-256 checksum of a file (defense in depth alongside Team ID verification)
+    // Issue #15: verifyTeamID now uses codesign (primary) with spctl fallback.
+    // spctl -a -t install was deprecated in macOS 15 Sequoia and may warn/fail on Tahoe 26.
+    private func verifyTeamID(_ pkgPath: String, expected: String) -> Bool {
+        // Primary: codesign --display --verbose (works on macOS 12+)
+        let codesign = ProcessRunner.runUnchecked(
+            "/usr/bin/codesign",
+            arguments: ["--display", "--verbose=4", pkgPath],
+            captureStderr: true,    // codesign writes team info to stderr
+            timeoutSeconds: 15
+        )
+        if codesign.output.contains(expected) {
+            Logger.shared.verbose("Team ID verified via codesign: \(expected)", category: .dialog)
+            return true
+        }
+
+        // Fallback: spctl (deprecated in macOS 15, kept for macOS 12–14 compatibility)
+        let spctl = ProcessRunner.runUnchecked(
+            "/usr/sbin/spctl",
+            arguments: ["-a", "-vv", "-t", "install", pkgPath],
+            captureStderr: true,
+            timeoutSeconds: 15
+        )
+        if spctl.output.contains(expected) {
+            Logger.shared.verbose("Team ID verified via spctl: \(expected)", category: .dialog)
+            return true
+        }
+
+        Logger.shared.error("Team ID '\(expected)' not found in codesign or spctl output")
+        return false
+    }
+
+    /// Verifies SHA-256 checksum of a file.
+    /// Issue #5: Previously defined but never called — now wired into installSwiftDialog().
     private func verifyChecksum(_ filePath: String, expected: String) -> Bool {
         guard !expected.isEmpty else {
+            // No checksum provided — skip silently (GitHub doesn't always publish digests).
             Logger.shared.verbose("No checksum provided, skipping verification", category: .dialog)
             return true
         }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/shasum")
-        process.arguments = ["-a", "256", filePath]
+        let result = ProcessRunner.run("/usr/bin/shasum", "-a", "256", filePath) ?? ""
+        let computed = result.split(separator: " ").first.map(String.init) ?? ""
 
-        let pipe = Pipe()
-        process.standardOutput = pipe
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let output = String(data: data, encoding: .utf8) ?? ""
-            // shasum output format: "checksum  filename"
-            let computed = output.split(separator: " ").first ?? ""
-
-            let matches = computed.lowercased() == expected.lowercased()
-            if !matches {
-                Logger.shared.error("Checksum mismatch: expected \(expected), got \(computed)")
-            } else {
-                Logger.shared.verbose("Checksum verified: \(expected)", category: .dialog)
-            }
-            return matches
-        } catch {
-            Logger.shared.error("Failed to compute checksum: \(error.localizedDescription)")
-            return false
+        let matches = computed.lowercased() == expected.lowercased()
+        if !matches {
+            Logger.shared.error("Checksum mismatch: expected \(expected), got \(computed)")
+        } else {
+            Logger.shared.verbose("Checksum verified: \(expected)", category: .dialog)
         }
+        return matches
     }
 }

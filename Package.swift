@@ -23,6 +23,8 @@ let package = Package(
                 "Logger.swift",
                 "Configuration/Configuration.swift",
                 "DDMParser/DDMParser.swift",
+                "ProcessRunner/ProcessRunner.swift",           // Issue #6: shared process utility
+                "ReminderOrchestrator/ReminderOrchestrator.swift", // Issue #10: extracted from main.swift
                 "DeferralManager/DeferralManager.swift",
                 "DialogController/DialogController.swift",
                 "HealthReporter/HealthReporter.swift",

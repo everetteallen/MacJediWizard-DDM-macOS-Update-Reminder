@@ -19,7 +19,7 @@ enum LaunchDaemonError: Error {
 
 // MARK: - LaunchDaemon Manager
 
-class LaunchDaemonManager {
+final class LaunchDaemonManager {
     private let preferenceDomain: String
     private let configuration: Configuration
 
