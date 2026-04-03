@@ -140,11 +140,11 @@ final class ProgressiveMessagesTests: XCTestCase {
     }
 
     func testBetweenNormalAndApproaching() {
-        // 6 days: above Approaching(4) but below Normal(8) — uses Approaching
-        // because determineWindow finds the highest minDays that is ≤ daysRemaining
+        // 6 days: above Approaching(minDays=4) but below Normal(minDays=8).
+        // determineWindow picks the highest minDays that is ≤ daysRemaining → Approaching (.medium).
         let result = testMessages.determineWindow(daysRemaining: 6)
-        XCTAssertEqual(result?.window.urgency, .low,
-            "6 days still uses Normal (minDays=8 >= 6 is the first ceiling)")
+        XCTAssertEqual(result?.window.urgency, .medium,
+            "6 days falls between Normal(8) and Approaching(4) — should use Approaching")
     }
 
     func testExactlyAtApproaching() {
@@ -318,19 +318,6 @@ extension DDMParser {
     /// Convenience init that accepts an arbitrary log path for unit testing.
     convenience init(installLogPath: String) {
         self.init()
-        // Use setValue via key path if the property is exposed, or use a dedicated
-        // test initialiser. Since installLogPath is private, we use a subclass-free
-        // approach: the test creates a DDMParser and swaps the path via a test hook.
-        self.testInstallLogPath = installLogPath
+        self.installLogPath = installLogPath
     }
-    // Internal test hook – only set during unit tests.
-    // In production code installLogPath always points to /var/log/install.log.
-    var testInstallLogPath: String? {
-        get { return objc_getAssociatedObject(self, &AssociatedKeys.logPath) as? String }
-        set { objc_setAssociatedObject(self, &AssociatedKeys.logPath, newValue, .OBJC_ASSOCIATION_RETAIN) }
-    }
-}
-
-private enum AssociatedKeys {
-    static var logPath = "testInstallLogPath"
 }

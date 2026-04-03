@@ -31,7 +31,7 @@
 //
 //  FIX: getInstalledMacOSVersion() now reads -productVersionExtra and
 //  returns the full version string ("26.3.1 (a)"). isUpdateRequired()
-//  delegates to compareVersionsBSIAware() which:
+//  delegates to isVersionCompliant() which:
 //    • Separates base numeric components from the BSI suffix.
 //    • Compares base components first (numerically).
 //    • When base versions are equal and the target has NO suffix, the
@@ -67,7 +67,7 @@ struct DDMEnforcement {
 // MARK: - DDM Parser
 
 final class DDMParser {
-    private let installLogPath = "/var/log/install.log"
+    var installLogPath = "/var/log/install.log"
 
     // Issue #2: Maximum bytes to read from the tail of install.log.
     // On busy managed Macs this file regularly exceeds 50 MB. We only ever
@@ -115,13 +115,14 @@ final class DDMParser {
 
             if let paddedDate = findPaddedEnforcementDate(in: logContent) {
                 // Create new enforcement with padded date
+                let (days, hours) = timeRemaining(until: paddedDate)
                 return DDMEnforcement(
                     targetVersion: enforcement.targetVersion,
                     targetBuild: enforcement.targetBuild,
                     deadline: paddedDate,
                     deadlineFormatted: formatDeadline(paddedDate),
-                    daysRemaining: calculateDaysRemaining(until: paddedDate),
-                    hoursRemaining: calculateHoursRemaining(until: paddedDate),
+                    daysRemaining: days,
+                    hoursRemaining: hours,
                     isUpgrade: enforcement.isUpgrade
                 )
             }
@@ -158,7 +159,10 @@ final class DDMParser {
         }
 
         let data = fh.readDataToEndOfFile()
-        guard !data.isEmpty else { return nil }
+        guard !data.isEmpty else {
+            Logger.shared.ddmParsing("install.log exists but is empty")
+            return nil
+        }
         return String(data: data, encoding: .utf8)
             ?? String(data: data, encoding: .isoLatin1)
     }
@@ -203,13 +207,14 @@ final class DDMParser {
         let targetMajor = versionString.split(separator: ".").first.map(String.init) ?? "0"
         let isUpgrade = installedMajor != targetMajor
 
+        let (days, hours) = timeRemaining(until: parsedDeadline)
         return DDMEnforcement(
             targetVersion: versionString,
             targetBuild: buildString,
             deadline: parsedDeadline,
             deadlineFormatted: formatDeadline(parsedDeadline),
-            daysRemaining: calculateDaysRemaining(until: parsedDeadline),
-            hoursRemaining: calculateHoursRemaining(until: parsedDeadline),
+            daysRemaining: days,
+            hoursRemaining: hours,
             isUpgrade: isUpgrade
         )
     }
@@ -253,6 +258,7 @@ final class DDMParser {
 
     private func formatDeadline(_ date: Date) -> String {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "EEE, dd-MMM-yyyy, h:mm a"
         var formatted = formatter.string(from: date)
         formatted = formatted.replacingOccurrences(of: " AM", with: " a.m.")
@@ -260,16 +266,19 @@ final class DDMParser {
         return formatted
     }
 
-    private func calculateDaysRemaining(until date: Date) -> Int {
-        let now = Date()
-        let seconds = date.timeIntervalSince(now)
-        return Int(seconds / 86400)
-    }
-
-    private func calculateHoursRemaining(until date: Date) -> Int {
-        let now = Date()
-        let seconds = date.timeIntervalSince(now)
-        return Int(seconds / 3600)
+    /// Returns `(days, hours)` remaining until `date`, both derived from a single
+    /// `Date()` snapshot so the two values are always mutually consistent.
+    ///
+    /// Days use `ceil` so that any positive remainder (e.g. 23 h 59 m) rounds up
+    /// to 1 rather than truncating to 0, preventing a false "past due" reading
+    /// when the deadline is still in the future.  Hours use `floor` (plain `Int`
+    /// truncation) which is the conventional display for granular countdown.
+    private func timeRemaining(until date: Date) -> (days: Int, hours: Int) {
+        let seconds = date.timeIntervalSince(Date())
+        return (
+            days:  Int(ceil(seconds / 86_400)),
+            hours: Int(seconds / 3_600)
+        )
     }
 
     // MARK: - Installed version (BSI-aware)
@@ -291,8 +300,10 @@ final class DDMParser {
         // base is String? — unwrap with a default
         guard let base = base, !base.isEmpty else { return "" }
 
-        if let suffix = extra, !suffix.isEmpty {
-            let normalised = suffix.hasPrefix("(") ? suffix : "(\(suffix))"
+        if let suffix = extra {
+            let trimmed = suffix.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { return base }
+            let normalised = trimmed.hasPrefix("(") ? trimmed : "(\(trimmed))"
             return "\(base) \(normalised)"
         }
         return base
@@ -353,10 +364,17 @@ final class DDMParser {
     /// - "26.3.1"      → ("26.3.1", nil)
     /// - "26.3.1 (a)"  → ("26.3.1", "a")
     /// - "26.3.1(b)"   → ("26.3.1", "b")
+    ///
+    /// The suffix is intentionally restricted to a **single letter** `[a-zA-Z]`.
+    /// Apple's BSI scheme uses single letters ("a", "b", …).  Restricting to one
+    /// character keeps the suffix comparison (`>=` on String) correct — multi-
+    /// character suffixes would sort incorrectly with plain lexicographic ordering.
+    /// If Apple ever introduces multi-character suffixes this regex must be
+    /// revisited alongside the comparison logic in `isVersionCompliant`.
     private static func splitBSISuffix(_ version: String) -> (base: String, suffix: String?) {
         let s = version.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Pattern: optional whitespace + "(" + one or more letters + ")"
-        let pattern = #"^(.+?)\s*\(([a-zA-Z]+)\)$"#
+        // Pattern: optional whitespace + "(" + exactly one letter + ")"
+        let pattern = #"^(.+?)\s*\(([a-zA-Z])\)$"#
         guard
             let regex = try? NSRegularExpression(pattern: pattern),
             let match = regex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),

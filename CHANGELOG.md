@@ -7,8 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Planned
-- (No planned features at this time)
+### Fixed
+
+- **DDMParser — locale missing in `formatDeadline`** — `DateFormatter` had no `locale`
+  set, so the `AM`/`PM` → `a.m.`/`p.m.` replacement silently failed on non-English
+  macOS systems, leaving the raw locale-specific AM/PM marker in `deadlineFormatted`.
+  Added `formatter.locale = Locale(identifier: "en_US_POSIX")`.
+
+- **DDMParser — false "past due" from floor truncation in `calculateDaysRemaining`** —
+  `Int(seconds / 86400)` truncates toward zero, so a device with 23 h 59 m remaining
+  reported `daysRemaining = 0` and could be treated as past-due a full day early.
+  Replaced with `ceil`-based rounding so any positive remainder produces at least 1.
+
+- **DDMParser — two independent `Date()` snapshots** — `calculateDaysRemaining` and
+  `calculateHoursRemaining` each called `Date()` separately; a call that straddled
+  midnight could produce an inconsistent pair. Merged into a single `timeRemaining(until:)`
+  helper that snapshots `Date()` once and returns `(days: Int, hours: Int)`.
+
+- **DDMParser — `productVersionExtra` whitespace not trimmed** — if `sw_vers
+  -productVersionExtra` returned a leading/trailing space (e.g. `" (a)"`), the
+  `hasPrefix("(")` guard failed and the suffix was double-wrapped to `"((a))"`.
+  Added `.trimmingCharacters(in: .whitespaces)` before the check.
+
+- **DDMParser — BSI regex permissiveness vs. comparison mismatch** — `splitBSISuffix`
+  matched `[a-zA-Z]+` (one or more letters) while the suffix comparison used plain
+  `String >=`, which sorts multi-character suffixes incorrectly (e.g. `"aa" > "b"`).
+  Tightened the regex to `[a-zA-Z]` (exactly one letter) to match Apple's actual BSI
+  scheme and keep the comparison semantically correct.
+
+- **DDMParser — misleading log message for empty install.log** — an empty file returned
+  `nil` from `readLogTail()`, causing `parseEnforcement()` to log `"Could not read
+  install.log"`, conflating an unreadable file with an empty one. Empty files now log
+  `"install.log exists but is empty"`.
+
+- **DDMParser — stale method name in file-header comment** — the v1.6.0 change log
+  referred to `compareVersionsBSIAware()`, a name used during development that was
+  renamed to `isVersionCompliant()` before merging. Updated the comment.
+
+- **Tests — `DDMParserTailReaderTests` read real system log** — `DDMParser.installLogPath`
+  was `private let`, so the test extension's associated-object override was silently
+  ignored and all three tail-reader tests opened `/var/log/install.log` instead of the
+  temp file. Changed to `var installLogPath` (internal) and simplified the test
+  `convenience init` to set it directly; removed the now-dead `objc_[get/set]AssociatedObject`
+  boilerplate.
+
+- **Tests — `testBetweenNormalAndApproaching` wrong assertion** — the test asserted
+  `.low` (Normal) for 6 days remaining, but the comment in the test correctly stated
+  the result should be Approaching (`.medium`). Fixed the assertion and message to
+  match the actual `determineWindow` semantics.
 
 ## [1.7.0] - 2026-03-24
 
